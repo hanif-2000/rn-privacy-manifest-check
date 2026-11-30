@@ -88,14 +88,24 @@ export function parsePlist(xml) {
   return result;
 }
 
+const isDict = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
 /**
  * Pull the declared categories and reasons out of a privacy manifest object.
+ * Throws when the manifest has the wrong shape (NSPrivacyAccessedAPITypes that
+ * is not an array of dictionaries), so a broken manifest is not read as empty.
+ * With `{root: true}` the manifest itself must be a dictionary.
  * @returns {Map<string, string[]>}
  */
-export function declaredApis(manifest) {
+export function declaredApis(manifest, { root = false } = {}) {
   const map = new Map();
-  for (const entry of manifest?.NSPrivacyAccessedAPITypes ?? []) {
-    const type = entry?.NSPrivacyAccessedAPIType;
+  if (root && !isDict(manifest)) throw new Error('the top level of a privacy manifest must be a dictionary (<dict>)');
+  const types = manifest?.NSPrivacyAccessedAPITypes;
+  if (types === undefined || types === null) return map;
+  if (!Array.isArray(types)) throw new Error('NSPrivacyAccessedAPITypes must be an array of dictionaries (<array><dict>…</dict></array>)');
+  for (const entry of types) {
+    if (!isDict(entry)) throw new Error('every item in NSPrivacyAccessedAPITypes must be a dictionary with NSPrivacyAccessedAPIType and NSPrivacyAccessedAPITypeReasons');
+    const type = entry.NSPrivacyAccessedAPIType;
     if (!type) continue;
     const reasons = Array.isArray(entry.NSPrivacyAccessedAPITypeReasons) ? entry.NSPrivacyAccessedAPITypeReasons : [];
     map.set(type, [...(map.get(type) ?? []), ...reasons]);

@@ -8,15 +8,33 @@ import { CATEGORIES } from './apis.js';
 import { parsePlist, declaredApis } from './plist.js';
 
 const SOURCE_EXT = new Set(['.m', '.mm', '.swift', '.h', '.hpp', '.c', '.cc', '.cpp']);
-const SKIP_DIRS = new Set([
-  'node_modules', 'android', 'build', '.git', '.gradle', 'example', 'examples', 'Example',
-  'test', 'tests', '__tests__', 'Tests', 'docs', 'website', 'fixtures',
-  // Other platforms' native code is not compiled into the iOS app.
+
+// Folders skipped inside an npm package or local pod, at any depth: other
+// packages, other platforms' native code, example apps and tests.
+const PKG_SKIP = new Set([
+  'node_modules', '.git', '.gradle', 'android',
+  'example', 'examples', 'Example', 'Examples',
+  'test', 'tests', '__tests__', 'Tests',
   'windows', 'macos', 'macOS', 'visionos', 'visionOS', 'tvos', 'tvOS',
 ]);
-// Folders inside ios/ that are not the app's own source.
-const APP_SKIP_DIRS = new Set(['Pods', 'build', 'DerivedData', 'fastlane', 'vendor', '.bundle']);
+// Skipped only directly inside the scanned folder (not deeper, where the same
+// name can be real source).
+const PKG_SKIP_TOP = new Set(['docs', 'website', 'fixtures']);
+// Build output: skipped in the scanned folder and one level down (<pkg>/ios/build).
+const pkgSkip = (name, full, depth) => PKG_SKIP.has(name) || (depth === 0 && PKG_SKIP_TOP.has(name)) || (depth <= 1 && name === 'build');
+// ios/Pods/<Pod>: CocoaPods only keeps the files the pod's spec lists, so nothing is skipped.
+const podsSkip = () => false;
+// Folders inside ios/ that are not the app's own source (at any depth).
+const APP_SKIP = new Set(['Pods', 'build', 'DerivedData', 'fastlane', 'node_modules']);
 const PODS_SKIP = new Set(['Headers', 'Target Support Files', 'Local Podspecs']);
+// Folders a privacy manifest search never enters: they belong to someone else.
+const NOT_APP_SOURCE = /\.(xcframework|framework|bundle|app|xcarchive|xcodeproj|xcworkspace)$/;
+
+// String literals that are themselves the API: the value of NSFileModificationDate
+// is "NSFileModificationDate", and `attrs[@"NSFileModificationDate"]` is a real use.
+const KEY_STRINGS = new Set(['NSFileCreationDate', 'NSFileModificationDate', 'NSFileSystemFreeSize', 'NSFileSystemSize']);
+
+const posix = (p) => p.split(path.sep).join('/');
 
 // ---------------------------------------------------------------------------
 // Source scanning
@@ -24,7 +42,9 @@ const PODS_SKIP = new Set(['Headers', 'Target Support Files', 'Local Podspecs'])
 /**
  * Remove comments and blank out the contents of string and character literals,
  * keeping line numbers. Handles Swift multi-line strings ("""), raw strings
- * (#"…"#) and string interpolation (\( … ) is kept as code).
+ * (#"…"#) and string interpolation (\( … ) and \#( … ) are kept as code).
+ * A string that is exactly a file-attribute key name ("NSFileModificationDate")
+ * is kept, because that string is the API.
  */
 export function stripComments(src) {
   let out = '';
@@ -42,10 +62,16 @@ export function stripComments(src) {
     if (top && top.depth === -1) {
       // Inside a string literal.
       const close = top.kind + '#'.repeat(top.hashes);
-      if (src.startsWith(close, i)) { out += close; i += close.length; stack.pop(); continue; }
-      if (c === '\\' && top.hashes === 0) {
-        if (n === '(' && top.kind !== "'") { out += '\\('; i += 2; top.depth = 0; continue; }
-        out += ' ' + blank(n ?? ''); i += 2; continue;
+      if (src.startsWith(close, i)) {
+        const raw = src.slice(top.srcStart, i);
+        if (KEY_STRINGS.has(raw) && out.length - top.outStart === raw.length) out = out.slice(0, top.outStart) + raw;
+        out += close; i += close.length; stack.pop(); continue;
+      }
+      if (c === '\\') {
+        // Interpolation: \( in a normal string, \#( in a #"…"# raw string.
+        const open = `\\${'#'.repeat(top.hashes)}(`;
+        if (top.kind !== "'" && src.startsWith(open, i)) { out += open; i += open.length; top.depth = 0; continue; }
+        if (top.hashes === 0) { out += ' ' + blank(n ?? ''); i += 2; continue; }
       }
       if (c === '\n' && top.kind !== '"""') { out += '\n'; i++; stack.pop(); continue; } // unterminated
       out += blank(c); i++;
@@ -73,14 +99,14 @@ export function stripComments(src) {
       const m = /^(#+)("""|")/.exec(src.slice(i, i + 12));
       if (m) {
         out += m[0]; i += m[0].length;
-        stack.push({ kind: m[2], hashes: m[1].length, depth: -1 });
+        stack.push({ kind: m[2], hashes: m[1].length, depth: -1, outStart: out.length, srcStart: i });
         continue;
       }
     }
     if (c === '"') {
       const kind = src.startsWith('"""', i) ? '"""' : '"';
       out += kind; i += kind.length;
-      stack.push({ kind, hashes: 0, depth: -1 });
+      stack.push({ kind, hashes: 0, depth: -1, outStart: out.length, srcStart: i });
       continue;
     }
     if (c === "'") {
@@ -94,31 +120,122 @@ export function stripComments(src) {
   return out;
 }
 
+// Preprocessor conditions that are known when building for iOS. Anything else
+// is unknown, and unknown code is always scanned.
+const MACRO_VALUE = {
+  TARGET_OS_IOS: true, TARGET_OS_IPHONE: true, __APPLE__: true,
+  TARGET_OS_OSX: false, TARGET_OS_TV: false, TARGET_OS_WATCH: false, TARGET_OS_VISION: false,
+  __ANDROID__: false, ANDROID: false, _WIN32: false, _WIN64: false, _MSC_VER: false, __linux__: false, __EMSCRIPTEN__: false,
+};
+const MACRO_DEFINED = { __APPLE__: true, __ANDROID__: false, _WIN32: false, _WIN64: false, _MSC_VER: false, __linux__: false, __EMSCRIPTEN__: false };
+
+/** Evaluate a #if condition for an iOS build: true, false, or null when unknown. */
+export function evalCondition(expr) {
+  const tokens = [];
+  const re = /\s*(\|\||&&|!|\(|\)|defined\s*\(\s*\w+\s*\)|defined\s+\w+|[A-Za-z_]\w*\s*\(\s*[\w.]*\s*\)|\w+)/y;
+  let pos = 0;
+  while (pos < expr.length) {
+    if (/^\s*$/.test(expr.slice(pos))) break;
+    re.lastIndex = pos;
+    const m = re.exec(expr);
+    if (!m) return null;
+    tokens.push(m[1]);
+    pos = re.lastIndex;
+  }
+  let i = 0;
+  const not = (v) => (v === null ? null : !v);
+  const atom = (t) => {
+    let m;
+    if (/^\d+$/.test(t)) return Number(t) !== 0;
+    if ((m = /^defined\s*\(?\s*(\w+)\s*\)?$/.exec(t))) return MACRO_DEFINED[m[1]] ?? null;
+    if ((m = /^os\s*\(\s*(\w+)\s*\)$/.exec(t))) return m[1] === 'iOS';
+    if (/\(/.test(t)) return null; // canImport(…), targetEnvironment(…), arch(…)
+    return MACRO_VALUE[t] ?? null;
+  };
+  const primary = () => {
+    const t = tokens[i++];
+    if (t === undefined) throw new Error('eof');
+    if (t === '!') return not(primary());
+    if (t === '(') { const v = or(); if (tokens[i++] !== ')') throw new Error('paren'); return v; }
+    if (t === ')' || t === '||' || t === '&&') throw new Error('operator');
+    return atom(t);
+  };
+  const and = () => {
+    let v = primary();
+    while (tokens[i] === '&&') { i++; const r = primary(); v = (v === false || r === false) ? false : (v === null || r === null ? null : true); }
+    return v;
+  };
+  function or() {
+    let v = and();
+    while (tokens[i] === '||') { i++; const r = and(); v = (v === true || r === true) ? true : (v === null || r === null ? null : false); }
+    return v;
+  }
+  try { const v = or(); return i === tokens.length ? v : null; } catch { return null; }
+}
+
+/**
+ * Blank the lines the preprocessor drops in an iOS build: `#if 0`,
+ * `#if os(macOS)`, `#if TARGET_OS_OSX`, `#ifdef __ANDROID__`, and the `#else`
+ * of a branch that is always taken. Works on comment-stripped text.
+ */
+export function blankInactiveCode(lines) {
+  const stack = []; // {taken: an earlier branch is always true, dead: this branch is never compiled}
+  return lines.map((line) => {
+    const m = /^\s*#\s*(ifdef|ifndef|if|elif|elseif|else|endif)\b(.*)$/.exec(line);
+    if (!m) return stack.some((f) => f.dead) ? '' : line;
+    const [, kind, rest] = m;
+    const cond = () => {
+      if (kind === 'ifdef') return evalCondition(`defined(${rest.trim()})`);
+      if (kind === 'ifndef') { const v = evalCondition(`defined(${rest.trim()})`); return v === null ? null : !v; }
+      return evalCondition(rest);
+    };
+    if (kind === 'if' || kind === 'ifdef' || kind === 'ifndef') {
+      const v = cond();
+      stack.push({ taken: v === true, dead: v === false });
+    } else if (stack.length) {
+      const f = stack[stack.length - 1];
+      if (kind === 'endif') stack.pop();
+      else if (f.taken) f.dead = true;
+      else if (kind === 'else') f.dead = false;
+      else { const v = cond(); f.dead = v === false; f.taken = v === true; }
+    }
+    return '';
+  });
+}
+
 /** Scan one source file. Returns [{category, symbol, line}]. */
 export function scanSource(text) {
   const hits = [];
-  const lines = stripComments(text).split('\n');
+  const lines = blankInactiveCode(stripComments(text).split('\n'));
   lines.forEach((line, idx) => {
+    if (!line.trim()) return;
+    // A call whose `(` starts the next line: `stat⏎  (path, &st)`.
+    let probe = line;
+    if (/[A-Za-z_]\w*\s*$/.test(line)) {
+      let j = idx + 1;
+      while (j < lines.length && !lines[j].trim()) j++;
+      if (j < lines.length && /^\s*\(/.test(lines[j])) probe = `${line.trimEnd()}(`;
+    }
     for (const [category, def] of Object.entries(CATEGORIES)) {
       for (const [re, symbol] of def.patterns) {
-        if (re.test(line)) hits.push({ category, symbol, line: idx + 1 });
+        if (re.test(probe)) hits.push({ category, symbol, line: idx + 1 });
       }
     }
   });
   return hits;
 }
 
-function walk(dir, onFile, skip = SKIP_DIRS) {
-  const skipped = typeof skip === 'function' ? skip : (name) => skip.has(name);
-  const stack = [dir];
+/** Walk a folder. `skip(name, fullPath, depth)` decides which sub-folders are left out. */
+function walk(dir, onFile, skip = pkgSkip) {
+  const stack = [[dir, 0]];
   while (stack.length) {
-    const d = stack.pop();
+    const [d, depth] = stack.pop();
     let ents;
     try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch { continue; }
     for (const e of ents) {
       if (e.isSymbolicLink()) continue;
       const full = path.join(d, e.name);
-      if (e.isDirectory()) { if (!skipped(e.name) && !e.name.endsWith('.xcodeproj') && !e.name.endsWith('.xcworkspace')) stack.push(full); }
+      if (e.isDirectory()) { if (!skip(e.name, full, depth) && !e.name.endsWith('.xcodeproj') && !e.name.endsWith('.xcworkspace')) stack.push([full, depth + 1]); }
       else if (e.isFile()) onFile(full, e.name);
     }
   }
@@ -128,17 +245,22 @@ function walk(dir, onFile, skip = SKIP_DIRS) {
 export function readManifestFile(file) {
   let xml;
   try { xml = fs.readFileSync(file, 'utf8'); } catch (err) { return { error: err.message }; }
-  try { return { declared: declaredApis(parsePlist(xml)) }; } catch (err) { return { error: err.message }; }
+  try { return { declared: declaredApis(parsePlist(xml), { root: true }) }; } catch (err) { return { error: err.message }; }
 }
 
-/** Scan a set of directories for API usage and privacy manifests. */
-function scanDirs(dirs, { skip = SKIP_DIRS, collectManifests = true } = {}) {
+/**
+ * Scan a set of directories for API usage and privacy manifests.
+ * An entry is a folder path, or {dir, match} to scan only the files `match` accepts.
+ */
+function scanDirs(dirs, { skip = pkgSkip, collectManifests = true } = {}) {
   const usage = new Map(); // category -> [{file, line, symbol}]
   const manifests = [];
   const seen = new Set();
-  for (const dir of dirs) {
+  for (const entry of dirs) {
+    const { dir, match } = typeof entry === 'string' ? { dir: entry } : entry;
     walk(dir, (full, name) => {
       if (seen.has(full)) return;
+      if (match && !match(full)) return;
       seen.add(full);
       if (name === 'PrivacyInfo.xcprivacy') {
         if (!collectManifests) return;
@@ -196,51 +318,105 @@ function globToRegExp(glob) {
   return new RegExp(`^${re}(?:/.*)?$`);
 }
 
-/** String patterns a podspec lists under resources / resource_bundles. */
-export function podspecResourcePatterns(file) {
-  if (podspecCache.has(file)) return podspecCache.get(file);
+/** Drop Ruby `#` comments (full-line and trailing), keeping `#` inside strings. */
+function stripRubyComments(text) {
+  let out = '';
+  let quote = null;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (quote) {
+      out += c;
+      if (c === '\\') out += text[++i] ?? '';
+      else if (c === quote || c === '\n') quote = null;
+      continue;
+    }
+    if (c === '"' || c === "'") { quote = c; out += c; continue; }
+    if (c === '#') { while (i < text.length && text[i] !== '\n') i++; out += '\n'; continue; }
+    out += c;
+  }
+  return out;
+}
+
+/** End index of the bracketed value starting at src[j] (`{…}` or `[…]`), ignoring brackets inside strings. */
+function bracketEnd(src, j) {
+  let depth = 0;
+  let quote = null;
+  for (let k = j; k < src.length; k++) {
+    const c = src[k];
+    if (quote) { if (c === '\\') k++; else if (c === quote) quote = null; continue; }
+    if (c === '"' || c === "'") quote = c;
+    else if (c === '{' || c === '[') depth++;
+    else if (c === '}' || c === ']') { depth--; if (depth === 0) return k + 1; }
+  }
+  return src.length;
+}
+
+/**
+ * File patterns a podspec assigns to an attribute: `s.<attr> = …`,
+ * `s.ios.<attr> = …` and `s.<attr>['name'] = …`. Understands strings, arrays,
+ * hashes (values only — the keys of resource_bundles are bundle names, not
+ * files) and %w[…] word lists. Commented-out lines are ignored.
+ */
+export function podspecPatterns(file, attrs) {
+  const key = `${file}\0${attrs.join(',')}`;
+  if (podspecCache.has(key)) return podspecCache.get(key);
   const patterns = [];
   let text = '';
   try { text = fs.readFileSync(file, 'utf8'); } catch { /* unreadable */ }
   if (file.endsWith('.json')) {
     const collect = (spec) => {
       if (!spec || typeof spec !== 'object') return;
-      for (const key of ['resources', 'resource', 'resource_bundles', 'resource_bundle']) {
-        const v = spec[key];
+      for (const attr of attrs) {
         const add = (x) => { if (typeof x === 'string') patterns.push(x); else if (Array.isArray(x)) x.forEach(add); else if (x && typeof x === 'object') Object.values(x).forEach(add); };
-        add(v);
+        add(spec[attr]);
       }
       for (const sub of spec.subspecs ?? []) collect(sub);
       if (spec.ios) collect(spec.ios);
     };
     try { collect(JSON.parse(text)); } catch { /* ignore */ }
   } else {
-    const src = text.replace(/#[^\n{]*$/gm, ''); // drop Ruby comments (keep #{} interpolation lines intact)
-    const re = /\.resources?(?:_bundles?)?\s*=\s*/g;
+    const src = stripRubyComments(text);
+    const re = new RegExp(`\\.(?:${attrs.join('|')})[ \\t]*(?:\\[[^\\]\\n]*\\][ \\t]*)?=(?![=~>])\\s*`, 'g');
     let m;
     while ((m = re.exec(src))) {
-      let j = m.index + m[0].length;
+      const j = m.index + m[0].length;
       let end;
-      if (src[j] === '{' || src[j] === '[') {
-        let depth = 0;
-        for (end = j; end < src.length; end++) {
-          if (src[end] === '{' || src[end] === '[') depth++;
-          else if (src[end] === '}' || src[end] === ']') { depth--; if (depth === 0) { end++; break; } }
+      if (src[j] === '{' || src[j] === '[') end = bracketEnd(src, j);
+      else {
+        // To the end of the line; a trailing comma continues on the next line.
+        end = j;
+        for (;;) {
+          let nl = src.indexOf('\n', end);
+          if (nl === -1) nl = src.length;
+          const line = src.slice(end, nl);
+          end = nl;
+          if (!/,\s*$/.test(line) || nl === src.length) break;
+          end = nl + 1;
         }
-      } else {
-        end = src.indexOf('\n', j);
-        if (end === -1) end = src.length;
       }
-      for (const s of src.slice(j, end).matchAll(/(["'])((?:\\.|(?!\1).)*)\1/g)) patterns.push(s[2]);
+      const value = src.slice(j, end);
+      for (const w of value.matchAll(/%[wW]([[({<])([^\])}>]*)[\])}>]/g)) patterns.push(...w[2].split(/\s+/).filter(Boolean));
+      for (const str of value.matchAll(/(["'])((?:\\.|(?!\1).)*)\1(\s*=>|:(?!:))?/g)) {
+        if (str[3]) continue; // 'bundle name' => […]  /  "bundle name": […]
+        patterns.push(str[2]);
+      }
     }
   }
-  podspecCache.set(file, patterns);
+  podspecCache.set(key, patterns);
   return patterns;
+}
+
+const RESOURCE_ATTRS = ['resource_bundles', 'resource_bundle', 'resources', 'resource'];
+const SOURCE_ATTRS = ['source_files', 'source_file'];
+
+/** File patterns a podspec lists under resources / resource_bundles. */
+export function podspecResourcePatterns(file) {
+  return podspecPatterns(file, RESOURCE_ATTRS);
 }
 
 /** Does this podspec list the manifest file as a resource? */
 export function podspecReferences(podspecFile, manifestFile) {
-  const rel = path.relative(path.dirname(podspecFile), manifestFile).split(path.sep).join('/');
+  const rel = posix(path.relative(path.dirname(podspecFile), manifestFile));
   return podspecResourcePatterns(podspecFile).some((p) => globToRegExp(p.replace(/^\.\//, '')).test(rel));
 }
 
@@ -266,7 +442,7 @@ function findPodspecs(dir, depth = 2) {
   let ents = [];
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return found; }
   for (const e of ents) {
-    if (e.isDirectory() && !e.name.startsWith('.') && !SKIP_DIRS.has(e.name)) found.push(...findPodspecs(path.join(dir, e.name), depth - 1));
+    if (e.isDirectory() && !e.name.startsWith('.') && !PKG_SKIP.has(e.name) && !PKG_SKIP_TOP.has(e.name) && e.name !== 'build') found.push(...findPodspecs(path.join(dir, e.name), depth - 1));
   }
   return found;
 }
@@ -343,9 +519,23 @@ function packageRoot(dir) {
   return parts.slice(0, i + 1 + n).join(path.sep);
 }
 
+/**
+ * A file's path relative to the project. Pod folders are resolved through
+ * symlinks, so when the project path itself goes through one (/tmp, a linked
+ * workspace) the resolved project path is the right base.
+ */
+export function relPath(projectDir, file) {
+  const direct = path.relative(projectDir, file);
+  if (!direct.startsWith('..')) return direct;
+  const real = realpath(projectDir);
+  const viaReal = real ? path.relative(real, file) : direct;
+  return viaReal.startsWith('..') ? direct : viaReal;
+}
+
 /** Parse EXTERNAL SOURCES from ios/Podfile.lock: [{pod, path?, podspec?}] */
 export function parsePodfileLock(text) {
   const out = [];
+  text = text.replace(/\r/g, ''); // CRLF checkouts
   const start = text.search(/^EXTERNAL SOURCES:\s*$/m);
   if (start === -1) return out;
   const lines = text.slice(start).split('\n').slice(1);
@@ -354,34 +544,87 @@ export function parsePodfileLock(text) {
     if (/^\S/.test(line)) break; // next top-level section
     let m;
     if ((m = /^ {2}(?:"([^"]+)"|([^\s:][^:]*)):\s*$/.exec(line))) { cur = { pod: m[1] ?? m[2] }; out.push(cur); }
-    else if (cur && (m = /^ {4}:(path|podspec):\s*"?([^"]*)"?\s*$/.exec(line))) cur[m[1]] = m[2];
+    else if (cur && (m = /^ {4}:(path|podspec):\s*"?([^"]*?)"?\s*$/.exec(line))) cur[m[1]] = m[2];
   }
   return out;
 }
 
-/** Group pod folders by the npm package (or local folder) they live in. */
+/** Names of the pods in the PODS section of ios/Podfile.lock (subspecs folded into their pod). */
+export function parsePodfileLockPods(text) {
+  const names = new Set();
+  text = text.replace(/\r/g, '');
+  const start = text.search(/^PODS:\s*$/m);
+  if (start === -1) return [];
+  for (const line of text.slice(start).split('\n').slice(1)) {
+    if (/^\S/.test(line)) break;
+    const m = /^ {2}- "?([^\s"(:]+)/.exec(line);
+    if (m) names.add(m[1].split('/')[0]);
+  }
+  return [...names];
+}
+
+const GLOB_CHARS = /[*?{[]/;
+
+/**
+ * Source folders a podspec reaches outside its own folder, e.g.
+ * `s.source_files = "ios/x.{h,mm}", "../cpp/x.{h,cpp}"`, limited to `within`.
+ * Returns [{dir, match}] for scanDirs. Patterns built in Ruby code are not understood.
+ */
+function outsideSources(podDir, podName, within) {
+  const out = [];
+  let specs = listPodspecs(podDir);
+  const named = specs.filter((f) => path.basename(f).replace(/\.podspec(\.json)?$/, '') === podName);
+  if (named.length) specs = named;
+  for (const spec of specs) {
+    for (const raw of podspecPatterns(spec, SOURCE_ATTRS)) {
+      const pattern = raw.replace(/^\.\//, '');
+      if (!pattern.startsWith('../') || pattern.includes('#{')) continue;
+      const literal = [];
+      for (const part of pattern.split('/')) { if (GLOB_CHARS.test(part)) break; literal.push(part); }
+      let base = realpath(path.resolve(podDir, literal.join('/')));
+      if (!base) continue;
+      try { if (!fs.statSync(base).isDirectory()) base = path.dirname(base); } catch { continue; }
+      if (base !== within && !base.startsWith(within + path.sep)) continue;
+      const re = globToRegExp(pattern);
+      out.push({ dir: base, match: (file) => re.test(posix(path.relative(podDir, file))) });
+    }
+  }
+  return out;
+}
+
+/**
+ * Group pod folders by the npm package (or local folder) they live in.
+ * Returns {units, resolved: Set(pod names), unresolved: [{pod, path}]}.
+ */
 function unitsFromPodfileLock(projectDir, lockFile) {
   const iosDir = path.dirname(lockFile);
-  const groups = new Map(); // root -> {name, dirs:Set, pods:[]}
+  const groups = new Map(); // root -> {root, dirs:Set, pods:[], podDirs:[]}
+  const resolved = new Set();
+  const unresolved = [];
   for (const ext of parsePodfileLock(fs.readFileSync(lockFile, 'utf8'))) {
     if (!ext.path) continue; // :podspec sources are downloaded into ios/Pods
     const dir = realpath(path.resolve(iosDir, ext.path));
-    if (!dir) continue;
+    if (!dir) { unresolved.push({ pod: ext.pod, path: ext.path }); continue; }
+    resolved.add(ext.pod);
     const root = packageRoot(dir) ?? dir;
-    if (!groups.has(root)) groups.set(root, { root, dirs: new Set(), pods: [] });
+    if (!groups.has(root)) groups.set(root, { root, dirs: new Set(), pods: [], podDirs: [] });
     const g = groups.get(root);
     g.dirs.add(dir);
     g.pods.push(ext.pod);
+    g.podDirs.push({ pod: ext.pod, dir });
   }
+  const project = realpath(projectDir) ?? projectDir;
   const units = [];
   for (const g of groups.values()) {
     // Drop folders nested inside another listed folder.
     const dirs = [...g.dirs].sort();
     const top = dirs.filter((d) => !dirs.some((o) => o !== d && d.startsWith(o + path.sep)));
     const isPkg = fs.existsSync(path.join(g.root, 'package.json'));
-    units.push({ name: isPkg ? pkgLabel(g.root) : `${g.pods[0]} (local pod)`, kind: isPkg ? 'npm' : 'pod', root: g.root, dirs: top });
+    // Sources the podspec pulls in from outside its folder (inside the package, or the project for a local pod).
+    const extra = g.podDirs.flatMap(({ pod, dir }) => outsideSources(dir, pod, isPkg ? g.root : project));
+    units.push({ name: isPkg ? pkgLabel(g.root) : `${g.pods[0]} (local pod)`, kind: isPkg ? 'npm' : 'pod', root: g.root, dirs: top, scan: [...top, ...extra] });
   }
-  return units;
+  return { units, resolved, unresolved };
 }
 
 function unitsFromNodeModules(projectDir) {
@@ -389,7 +632,7 @@ function unitsFromNodeModules(projectDir) {
   for (const dir of listPackages(path.join(projectDir, 'node_modules'))) {
     const specs = findPodspecs(dir, 2);
     if (!specs.length) continue;
-    units.push({ name: pkgLabel(dir), kind: 'npm', root: dir, dirs: [dir] });
+    units.push({ name: pkgLabel(dir), kind: 'npm', root: dir, dirs: [dir], scan: [dir] });
   }
   return units;
 }
@@ -397,15 +640,22 @@ function unitsFromNodeModules(projectDir) {
 // ---------------------------------------------------------------------------
 // App manifest discovery
 
-/** Application and extension target names from ios/*.xcodeproj/project.pbxproj. */
+function pbxprojTexts(iosDir) {
+  const out = [];
+  let ents = [];
+  try { ents = fs.readdirSync(iosDir); } catch { return out; }
+  for (const e of ents.filter((x) => x.endsWith('.xcodeproj'))) {
+    try { out.push(fs.readFileSync(path.join(iosDir, e, 'project.pbxproj'), 'utf8')); } catch { /* unreadable */ }
+  }
+  return out;
+}
+
+/** Application, extension and test target names from ios/*.xcodeproj/project.pbxproj. */
 export function xcodeTargets(iosDir) {
   const apps = [];
   const extensions = [];
-  let ents = [];
-  try { ents = fs.readdirSync(iosDir); } catch { return { apps, extensions }; }
-  for (const e of ents.filter((x) => x.endsWith('.xcodeproj'))) {
-    let text;
-    try { text = fs.readFileSync(path.join(iosDir, e, 'project.pbxproj'), 'utf8'); } catch { continue; }
+  const tests = [];
+  for (const text of pbxprojTexts(iosDir)) {
     for (const m of text.matchAll(/=\s*\{\s*isa = PBXNativeTarget;([\s\S]*?)\n\s*\};/g)) {
       const body = m[1];
       const name = /\n\s*name = "?([^";\n]+)"?;/.exec(body)?.[1];
@@ -413,37 +663,80 @@ export function xcodeTargets(iosDir) {
       if (!name) continue;
       if (type === 'com.apple.product-type.application') apps.push(name);
       else if (/extension|watchapp|app-clip/i.test(type)) extensions.push(name);
+      else if (/unit-test|ui-testing/.test(type)) tests.push(name);
     }
   }
-  return { apps, extensions };
+  return { apps, extensions, tests };
+}
+
+/**
+ * Is this manifest (path relative to ios/, with /) a member of a target in
+ * project.pbxproj? true / false, or null when it can't be told: no project,
+ * a project without resource build phases, or an Xcode 16 synchronized folder
+ * (files in those are bundled without being listed).
+ */
+export function manifestInXcodeTarget(iosDir, rel) {
+  let verdict = null;
+  for (const text of pbxprojTexts(iosDir)) {
+    if (/PBXFileSystemSynchronizedRootGroup/.test(text)) return null;
+    if (!/isa = PBXResourcesBuildPhase;/.test(text)) continue;
+    verdict = verdict ?? false;
+    for (const m of text.matchAll(/\/\* PrivacyInfo\.xcprivacy in [^*]+\*\/ = \{isa = PBXBuildFile; fileRef = (\w+)/g)) {
+      const ref = new RegExp(`\\b${m[1]}\\b[^=\\n]*= \\{isa = PBXFileReference;[^}]*?\\bpath = "?([^";]+)"?;`).exec(text);
+      // A path the project stores relative to its group can be any suffix of the real one.
+      if (!ref || `/${rel}`.endsWith(`/${ref[1].replace(/^\.\//, '')}`)) verdict = true;
+    }
+  }
+  return verdict;
 }
 
 function findManifestFiles(dir, depth, rel = '') {
   const out = [];
   let ents = [];
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return out; }
+  // A folder with a podspec is a local pod, not the app.
+  if (rel && ents.some((e) => e.isFile() && /\.podspec(\.json)?$/.test(e.name))) return out;
   for (const e of ents) {
     if (e.isFile() && e.name === 'PrivacyInfo.xcprivacy') out.push(path.join(rel, e.name));
-    else if (e.isDirectory() && depth > 0 && !APP_SKIP_DIRS.has(e.name) && !e.name.startsWith('.') && e.name !== 'node_modules'
-      && !e.name.endsWith('.xcodeproj') && !e.name.endsWith('.xcworkspace')) {
+    else if (e.isDirectory() && depth > 0 && !APP_SKIP.has(e.name) && !e.name.startsWith('.') && e.name !== 'vendor'
+      && !NOT_APP_SOURCE.test(e.name)) {
       out.push(...findManifestFiles(path.join(dir, e.name), depth - 1, path.join(rel, e.name)));
     }
   }
   return out;
 }
 
+/** Does this folder hold an app extension? Any *Info.plist in it with an NSExtension key. */
 function isExtensionFolder(dir) {
-  try { return /<key>NSExtension<\/key>/.test(fs.readFileSync(path.join(dir, 'Info.plist'), 'utf8')); } catch { return false; }
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch { return false; }
+  return names.filter((f) => /Info\.plist$/.test(f)).some((f) => {
+    try { return /<key>NSExtension<\/key>/.test(fs.readFileSync(path.join(dir, f), 'utf8')); } catch { return false; }
+  });
 }
 
 function hasAppDelegate(dir) {
   try { return fs.readdirSync(dir).some((f) => /^AppDelegate\.(swift|m|mm)$/.test(f)); } catch { return false; }
 }
 
-/** Pick the main app's PrivacyInfo.xcprivacy under ios/ (never an extension's). */
+/** Top-level folders of ios/ that hold an app extension. */
+function extensionFolders(iosDir) {
+  const { extensions } = xcodeTargets(iosDir);
+  let ents = [];
+  try { ents = fs.readdirSync(iosDir, { withFileTypes: true }); } catch { return []; }
+  return ents
+    .filter((e) => e.isDirectory() && !e.name.startsWith('.') && !APP_SKIP.has(e.name) && !NOT_APP_SOURCE.test(e.name))
+    .filter((e) => extensions.includes(e.name) || isExtensionFolder(path.join(iosDir, e.name)))
+    .map((e) => e.name);
+}
+
+/**
+ * Pick the main app's PrivacyInfo.xcprivacy under ios/ (never an extension's,
+ * a framework's or a local pod's). Returns {file, skipped, others}.
+ */
 export function pickAppManifest(iosDir) {
   const candidates = findManifestFiles(iosDir, 4);
-  if (!candidates.length) return { file: null, skipped: [] };
+  if (!candidates.length) return { file: null, skipped: [], others: [] };
   const { apps, extensions } = xcodeTargets(iosDir);
   const top = (rel) => rel.split(path.sep)[0];
   const skipped = [];
@@ -462,7 +755,8 @@ export function pickAppManifest(iosDir) {
     return 3;
   };
   usable.sort((a, b) => rank(a) - rank(b) || a.length - b.length || a.localeCompare(b));
-  return { file: usable.length ? path.join(iosDir, usable[0]) : null, skipped: skipped.map((r) => path.join(iosDir, r)) };
+  const abs = (r) => path.join(iosDir, r);
+  return { file: usable.length ? abs(usable[0]) : null, skipped: skipped.map(abs), others: usable.slice(1).map(abs) };
 }
 
 const DYNAMIC_EXPO_CONFIGS = ['app.config.js', 'app.config.ts', 'app.config.cjs', 'app.config.mjs'];
@@ -470,20 +764,29 @@ const DYNAMIC_EXPO_CONFIGS = ['app.config.js', 'app.config.ts', 'app.config.cjs'
 /** Locate the app's own privacy manifest (or Expo config). */
 export function findAppManifest(projectDir, override) {
   if (override) {
+    // A file that isn't there is a usage error; one that can't be parsed is a finding.
+    try { fs.accessSync(override, fs.constants.R_OK); } catch (err) { throw new Error(`Could not read privacy manifest ${override}: ${err.message}`); }
     const { declared, error } = readManifestFile(override);
-    if (error) throw new Error(`Could not read privacy manifest ${override}: ${error}`);
-    return { source: override, declared, notes: [] };
+    return { source: override, declared: declared ?? new Map(), error, notes: [] };
   }
   const notes = [];
   const dynamic = DYNAMIC_EXPO_CONFIGS.find((f) => fs.existsSync(path.join(projectDir, f)));
   const iosDir = path.join(projectDir, 'ios');
+  let nativeProject = false;
   if (fs.existsSync(iosDir)) {
-    const { file, skipped } = pickAppManifest(iosDir);
+    const { file, skipped, others } = pickAppManifest(iosDir);
     for (const s of skipped) notes.push(`ignored ${path.relative(projectDir, s)} (app extension, not the main app)`);
     if (file) {
+      if (others.length) notes.push(`more than one PrivacyInfo.xcprivacy could be the app's: using ${path.relative(projectDir, file)}, not ${others.map((o) => path.relative(projectDir, o)).join(', ')} — pass --manifest to choose`);
       const { declared, error } = readManifestFile(file);
-      return { source: file, declared: declared ?? new Map(), error, notes };
+      const inTarget = manifestInXcodeTarget(iosDir, posix(path.relative(iosDir, file)));
+      return { source: file, declared: declared ?? new Map(), error, notInTarget: inTarget === false, notes };
     }
+    // A real native project: an Xcode project, a Podfile, or a target folder with an AppDelegate.
+    try {
+      nativeProject = fs.readdirSync(iosDir, { withFileTypes: true }).some((e) => /\.(xcodeproj|xcworkspace)$/.test(e.name) || e.name === 'Podfile'
+        || (e.isDirectory() && hasAppDelegate(path.join(iosDir, e.name))));
+    } catch { /* ignore */ }
   }
   // Expo: ios.privacyManifests in app.json
   for (const cfg of ['app.json', 'app.config.json']) {
@@ -493,8 +796,14 @@ export function findAppManifest(projectDir, override) {
     if (!json) { notes.push(`could not parse ${cfg}`); continue; }
     const pm = (json.expo ?? json).ios?.privacyManifests;
     if (pm) {
+      if (nativeProject) {
+        // ios/ is what gets built, and it has no manifest: the config has not been applied to it.
+        notes.push(`${cfg} declares ios.privacyManifests, but the native project in ios/ has no PrivacyInfo.xcprivacy and ios/ is what gets built — run \`npx expo prebuild\` to regenerate it, or pass --manifest`);
+        return { source: null, declared: new Map(), notes };
+      }
       if (dynamic) notes.push(`${dynamic} can change this config and was not evaluated`);
-      return { source: `${cfg} (expo.ios.privacyManifests)`, declared: declaredApis(pm), notes };
+      const source = `${cfg} (expo.ios.privacyManifests)`;
+      try { return { source, declared: declaredApis(pm, { root: true }), notes }; } catch (err) { return { source, declared: new Map(), error: err.message, notes }; }
     }
   }
   if (dynamic) {
@@ -513,39 +822,75 @@ export function findAppManifest(projectDir, override) {
  */
 export function scanProject(projectDir, opts = {}) {
   const units = [];
-  const lockFile = path.join(projectDir, 'ios', 'Podfile.lock');
+  const notScanned = []; // [{pod, reason, path?}]
+  const iosDir = path.join(projectDir, 'ios');
+  const lockFile = path.join(iosDir, 'Podfile.lock');
+  const podsDir = path.join(iosDir, 'Pods');
   const useLock = opts.pods !== false && fs.existsSync(lockFile);
-  const sources = useLock ? unitsFromPodfileLock(projectDir, lockFile) : unitsFromNodeModules(projectDir);
+  const usePods = opts.pods !== false && fs.existsSync(podsDir);
+  let sources;
+  let resolved = new Set();
+  if (useLock) {
+    const lock = unitsFromPodfileLock(projectDir, lockFile);
+    sources = lock.units;
+    resolved = lock.resolved;
+    for (const u of lock.unresolved) notScanned.push({ pod: u.pod, reason: 'path-missing', path: u.path });
+  } else sources = unitsFromNodeModules(projectDir);
 
   for (const u of sources) {
-    const { usage, manifests } = scanDirs(u.dirs);
+    const { usage, manifests } = scanDirs(u.scan);
     units.push({ ...u, dir: u.root, usage, manifests });
   }
 
-  const podsDir = path.join(projectDir, 'ios', 'Pods');
-  if (opts.pods !== false && fs.existsSync(podsDir)) {
+  const inPods = new Set();
+  if (usePods) {
     for (const ent of fs.readdirSync(podsDir, { withFileTypes: true })) {
       if (!ent.isDirectory() || ent.name.startsWith('.') || PODS_SKIP.has(ent.name) || ent.name.endsWith('.xcodeproj')) continue;
+      inPods.add(ent.name);
       const dir = path.join(podsDir, ent.name);
-      const { usage, manifests } = scanDirs([dir]);
+      const { usage, manifests } = scanDirs([dir], { skip: podsSkip });
       // CocoaPods only installs the files a pod's spec lists, so a manifest
       // present here was listed by the spec.
       units.push({ name: `${ent.name} (pod)`, kind: 'pod', root: dir, dir, dirs: [dir], usage, manifests, trustManifests: true });
     }
   }
 
-  // The app's own native code in ios/ (AppDelegate, custom modules, extensions).
-  const iosDir = path.join(projectDir, 'ios');
+  // Pods the lock file lists that are neither a local :path nor in ios/Pods.
+  if (useLock) {
+    const missing = new Set(notScanned.map((n) => n.pod));
+    for (const pod of parsePodfileLockPods(fs.readFileSync(lockFile, 'utf8'))) {
+      if (resolved.has(pod) || inPods.has(pod) || missing.has(pod)) continue;
+      notScanned.push({ pod, reason: usePods ? 'not-in-pods' : 'no-pods-folder' });
+    }
+  }
+
+  // The app's own native code in ios/ (AppDelegate, custom modules), and each
+  // app extension as its own unit with its own manifest.
   if (fs.existsSync(iosDir)) {
-    // Test targets (MyAppTests, MyAppUITests) are not shipped.
-    const skip = (name) => SKIP_DIRS.has(name) || APP_SKIP_DIRS.has(name) || /Tests$/.test(name);
+    const extNames = extensionFolders(iosDir);
+    const { tests } = xcodeTargets(iosDir);
+    // Folders already scanned as a pod (a local pod kept inside ios/) or as an extension.
+    const taken = new Set();
+    for (const u of units) for (const d of u.dirs) taken.add(realpath(d) ?? d);
+    for (const name of extNames) taken.add(realpath(path.join(iosDir, name)));
+    const inside = (name, full, depth) => name.startsWith('.') || APP_SKIP.has(name)
+      || (name === 'bundle' && path.basename(path.dirname(full)) === 'vendor') // Bundler's vendor/bundle (Ruby gems)
+      || (depth === 0 && (tests.includes(name) || /Tests$/.test(name))); // test targets (MyAppTests, MyAppUITests) are not shipped
+    const skip = (name, full, depth) => inside(name, full, depth) || taken.has(realpath(full));
     const { usage } = scanDirs([iosDir], { skip, collectManifests: false });
     units.push({ name: 'your app (ios/)', kind: 'app', root: iosDir, dir: iosDir, dirs: [iosDir], usage, manifests: [] });
+    for (const name of extNames) {
+      const dir = path.join(iosDir, name);
+      // depth + 1: this folder is itself one level inside ios/.
+      const scanned = scanDirs([dir], { skip: (n, full, depth) => inside(n, full, depth + 1) });
+      units.push({ name: `app extension ${name} (ios/${name})`, kind: 'extension', root: dir, dir, dirs: [dir], usage: scanned.usage, manifests: scanned.manifests, trustManifests: true });
+    }
   }
 
   return {
     app: findAppManifest(projectDir, opts.manifest),
     units,
+    notScanned,
     discovery: useLock ? 'Podfile.lock' : 'node_modules',
   };
 }
@@ -558,11 +903,13 @@ export function scanProject(projectDir, opts = {}) {
  */
 export function coverageFor(unit, category, hits, projectDir) {
   const valid = Object.keys(CATEGORIES[category].reasons);
+  const rel = (f) => relPath(projectDir, f);
+  // A manifest that can't be parsed covers nothing — say so instead of ignoring it.
+  const broken = unit.manifests.filter((m) => m.error).map((m) => `its manifest ${rel(m.file)} could not be parsed (${m.error})`);
   const declaring = unit.manifests.filter((m) => m.declared.has(category));
-  if (!declaring.length) return { covered: false, problems: [] };
+  if (!declaring.length) return { covered: false, problems: broken };
   const problems = new Map(); // message key -> message (grouped per manifest)
   const unbundled = new Map(); // manifest file -> Set(podspec names)
-  const rel = (f) => path.relative(projectDir, f);
   const goodManifest = (m) => {
     const reasons = m.declared.get(category);
     const bad = reasons.filter((r) => !valid.includes(r));
@@ -596,5 +943,5 @@ export function coverageFor(unit, category, hits, projectDir) {
     const list = names.length > 3 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ') || 'no podspec';
     problems.set(file, `${rel(file)} declares it, but the podspec that builds this code (${list}) does not list that file in resources/resource_bundles, so it is not bundled with it`);
   }
-  return { covered, problems: [...problems.values()] };
+  return { covered, problems: [...problems.values(), ...broken] };
 }
