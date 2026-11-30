@@ -182,6 +182,9 @@ test('app.json privacyManifests is still used when app.config.js also exists, wi
 
 // --- 5. app manifest discovery -----------------------------------------------
 
+// Paths come back with the platform separator (\ on Windows); compare with /.
+const posix = (p) => p.split(path.sep).join('/');
+
 const RN_D = {
   'node_modules/rn-d/package.json': pkgJson('rn-d'),
   'node_modules/rn-d/rn-d.podspec': 'Pod::Spec.new',
@@ -191,7 +194,7 @@ const RN_D = {
 test('finds ios/PrivacyInfo.xcprivacy and nested ios/<App>/<dir>/PrivacyInfo.xcprivacy', () => {
   for (const rel of ['ios/PrivacyInfo.xcprivacy', 'ios/MyApp/Supporting/PrivacyInfo.xcprivacy']) {
     const r = checkPrivacyManifest(tree({ ...RN_D, 'ios/MyApp/AppDelegate.swift': '', [rel]: { manifest: [[UD, ['CA92.1']]] } }));
-    assert.ok(r.manifest.endsWith(rel), rel);
+    assert.ok(posix(r.manifest).endsWith(rel), rel);
     assert.equal(cat(r).status, 'ok', rel);
   }
 });
@@ -203,7 +206,7 @@ test("never picks an app extension's manifest (Info.plist NSExtension)", () => {
     'ios/ImageNotification/PrivacyInfo.xcprivacy': { manifest: [] },
     'ios/MyApp/PrivacyInfo.xcprivacy': { manifest: [[UD, ['CA92.1']]] },
   }));
-  assert.match(r.manifest, /MyApp\/PrivacyInfo/);
+  assert.match(posix(r.manifest), /MyApp\/PrivacyInfo/);
   assert.equal(cat(r).status, 'ok');
   assert.ok(r.warnings.some((w) => /ignored .*ImageNotification/.test(w)));
 });
@@ -228,7 +231,7 @@ test('prefers the application target named in project.pbxproj', () => {
     'ios/Widget/PrivacyInfo.xcprivacy': { manifest: [] },
     'ios/RealApp/PrivacyInfo.xcprivacy': { manifest: [[UD, ['CA92.1']]] },
   }));
-  assert.match(r.manifest, /RealApp\/PrivacyInfo/);
+  assert.match(posix(r.manifest), /RealApp\/PrivacyInfo/);
 });
 
 // --- 6. other platforms --------------------------------------------------------
