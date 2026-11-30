@@ -2,7 +2,7 @@
 
 import path from 'node:path';
 import { CATEGORIES, CATEGORY_KEYS } from './apis.js';
-import { scanProject, coverageFor } from './scan.js';
+import { scanProject, coverageFor, relPath } from './scan.js';
 
 /**
  * Statuses:
@@ -15,14 +15,17 @@ import { scanProject, coverageFor } from './scan.js';
  *                        declares it, but it isn't bundled by its podspec or has
  *                        invalid reason codes — so it can't be relied on
  *   unused               declared, no usage found
- * Failing: missing, invalid, package-manifest (and a manifest that can't be parsed).
+ * Failing: missing, invalid, package-manifest, a manifest that can't be parsed,
+ * and a manifest that is in ios/ but not in any target of the Xcode project.
+ * With `strict`, an incomplete scan (nothing scanned, or pods from
+ * Podfile.lock that could not be scanned) fails too.
  *
  * @param {string} projectDir
- * @param {{manifest?: string, pods?: boolean}} [opts]
+ * @param {{manifest?: string, pods?: boolean, strict?: boolean}} [opts]
  */
 export function checkPrivacyManifest(projectDir, opts = {}) {
   const root = path.resolve(projectDir);
-  const { app, units, discovery } = scanProject(root, opts);
+  const { app, units, notScanned, discovery } = scanProject(root, opts);
   const categories = [];
 
   for (const key of CATEGORY_KEYS) {
@@ -40,7 +43,7 @@ export function checkPrivacyManifest(projectDir, opts = {}) {
         coveredByOwnManifest: covered,
         manifestProblems: problems,
         symbols: [...new Set(hits.map((h) => h.symbol))],
-        locations: hits.map((h) => ({ file: path.relative(root, h.file), line: h.line, symbol: h.symbol })),
+        locations: hits.map((h) => ({ file: relPath(root, h.file), line: h.line, symbol: h.symbol })),
       };
     });
 
@@ -75,8 +78,18 @@ export function checkPrivacyManifest(projectDir, opts = {}) {
 
   const failingStatuses = new Set(['missing', 'invalid', 'package-manifest']);
   const failing = categories.filter((c) => failingStatuses.has(c.status));
-  const nativeUnits = units.filter((u) => u.kind !== 'app');
+  const nativeUnits = units.filter((u) => u.kind !== 'app' && u.kind !== 'extension');
   const warnings = [...(app.notes ?? [])];
+  const list = (names) => (names.length > 8 ? `${names.slice(0, 8).join(', ')} and ${names.length - 8} more` : names.join(', '));
+  for (const n of notScanned.filter((x) => x.reason === 'path-missing')) {
+    warnings.push(`Podfile.lock points ${n.pod} at ${n.path}, which does not exist — it was not scanned. Run \`npm install\` (and \`pod install\`) first.`);
+  }
+  const noPods = notScanned.filter((x) => x.reason === 'no-pods-folder').map((x) => x.pod);
+  if (noPods.length) warnings.push(`ios/Pods not found — ${noPods.length} pod(s) in Podfile.lock were not scanned: ${list(noPods)}. Run \`pod install\` first.`);
+  const notInPods = notScanned.filter((x) => x.reason === 'not-in-pods').map((x) => x.pod);
+  if (notInPods.length) warnings.push(`${notInPods.length} pod(s) in Podfile.lock are not in ios/Pods and were not scanned: ${list(notInPods)}. Run \`pod install\` again.`);
+  const manifestNotInTarget = Boolean(app.notInTarget);
+  const complete = nativeUnits.length > 0 && notScanned.length === 0;
   if (nativeUnits.length === 0) {
     warnings.push('0 native packages were scanned — no ios/Podfile.lock pods, no ios/Pods and no node_modules package with a .podspec. '
       + 'Run `npm install` and `pod install` first, or point the tool at the app folder; this result does not cover your dependencies.');
@@ -85,8 +98,12 @@ export function checkPrivacyManifest(projectDir, opts = {}) {
     project: root,
     manifest: app.source,
     manifestError: app.error ?? null,
+    manifestNotInTarget,
     discovery,
     warnings,
+    notScanned,
+    complete,
+    strict: Boolean(opts.strict),
     summary: {
       categoriesUsed: categories.filter((c) => c.usedBy.length).length,
       ok: categories.filter((c) => c.status === 'ok').length,
@@ -96,8 +113,9 @@ export function checkPrivacyManifest(projectDir, opts = {}) {
       coveredByPackages: categories.filter((c) => c.status === 'covered-by-packages').length,
       unused: categories.filter((c) => c.status === 'unused').length,
       packagesScanned: nativeUnits.length,
+      podsNotScanned: notScanned.length,
     },
-    ok: failing.length === 0 && !app.error,
+    ok: failing.length === 0 && !app.error && !manifestNotInTarget && !(opts.strict && !complete),
     categories,
   };
 }

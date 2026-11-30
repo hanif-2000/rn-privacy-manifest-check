@@ -2,14 +2,29 @@
 // and the approved reason codes.
 // Source: https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api
 
-// Swift implicit member expression: `.modificationDate` preceded by `[`, `(`,
-// `,`, `:` or whitespace — not `asset.creationDate`, `x?.creationDate` or `\.creationDate`.
-const IMPLICIT = '(?<![\\w)\\]?!\\\\.])';
-// A C function call: not a member (`obj.stat(`, `obj->stat(`), not part of a
-// longer name (`xfstat(`), and not a declaration with a return type in front
+// Swift implicit member expression used as a value: `.modificationDate` right
+// after `[`, `(`, `,` or `:` on the same line (`attrs[.creationDate]`,
+// `[.modificationDate: date]`, `value(forKey: .creationDate)`). Not a member
+// chain (`asset.creationDate`, or `.creationDate` continuing the line above),
+// not a pattern (`case .creationDate:`) and not a key path (`\.creationDate`).
+const IMPLICIT = '(?<=[\\[(,:]\\s*)';
+
+// A C function call. Not a member (`obj.stat(`, `obj->stat(`), not part of a
+// longer name (`xfstat(`), not `stat()` with no arguments (the Swift struct
+// initialiser) and not a declaration with a return type in front
 // (`void stat(jsi::Runtime &rt, …)` in generated TurboModule specs).
-const NOT_A_TYPE = '(?!(?:return|else|case|do|try|await|throw|co_return|co_await)\\b)';
-const fn = (name) => new RegExp(`(?<![\\w.]|->|(?:^|[^\\w:])${NOT_A_TYPE}[A-Za-z_][\\w:<>]*[*&]?\\s+)${name}\\s*\\(`);
+//
+// "A return type in front" means an identifier followed by whitespace. Words
+// that can stand in front of a call are not types: statement keywords
+// (`if stat(…)`, `guard lstat(…)`, `while fstat(…)` in Swift), an argument
+// label or ternary branch (`result: stat(…)`, `y: stat(…)`), and ALL_CAPS
+// macros with an underscore (`RETRY_EINTR stat(…)`).
+const KEYWORDS = 'return|else|case|default|do|try|await|throw|co_return|co_await|co_yield|if|guard|while|for|in|not|and|or|where|is|as|switch|repeat|defer|until|new|delete|sizeof|typeof|goto|yield';
+const MACRO = '[A-Z][A-Z0-9]*_[A-Z0-9_]*';
+const TYPE = `(?!(?:${KEYWORDS})\\b)(?!${MACRO}\\s)[A-Za-z_](?:[\\w<>]|::)*[*&]?`;
+// `Darwin.stat(…)` / `Foundation.stat(…)` is the C function called through its module.
+const MODULES = 'Darwin|Foundation|Glibc|Musl';
+const fn = (name) => new RegExp(`(?<!\\w|(?<!\\b(?:${MODULES}))\\.|->|(?:^|[^\\w:])${TYPE}\\s+)${name}\\s*\\((?!\\s*\\))`);
 
 export const CATEGORIES = {
   NSPrivacyAccessedAPICategoryFileTimestamp: {
@@ -42,8 +57,10 @@ export const CATEGORIES = {
   NSPrivacyAccessedAPICategorySystemBootTime: {
     label: 'System boot time',
     patterns: [
-      [/\bsystemUptime\b/, 'ProcessInfo.systemUptime'],
-      [/\bmach_absolute_time\s*\(/, 'mach_absolute_time()'],
+      // A property access or an Objective-C message send — not a local named systemUptime.
+      [/\.systemUptime\b|\bsystemUptime\s*\]/, 'ProcessInfo.systemUptime'],
+      // Also matches the function used as a pointer (`clock = mach_absolute_time;`).
+      [/\bmach_absolute_time\b/, 'mach_absolute_time()'],
     ],
     reasons: {
       '35F9.1': 'Measure time elapsed between events within the app, or to enable timers.',

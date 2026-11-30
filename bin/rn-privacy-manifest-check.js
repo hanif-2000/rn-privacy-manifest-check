@@ -19,6 +19,8 @@ Options
   --manifest <file>  Use this PrivacyInfo.xcprivacy instead of auto-detecting
   --no-pods          Don't use ios/Podfile.lock or ios/Pods (scan npm packages
                      with a .podspec, and your ios/ code, only)
+  --strict           Also exit 1 when the scan is incomplete: no native package
+                     was scanned, or pods in Podfile.lock could not be scanned
   --verbose          Show file and line for every API use
   --snippet          Print XML for the missing categories, ready to paste
   --json             Print machine-readable JSON
@@ -28,13 +30,14 @@ Options
 Exit codes
   0  every category in use is declared (or covered by manifests the packages bundle)
   1  a category is missing or relies on an unbundled/invalid package manifest,
-     the manifest has invalid reason codes, or it can't be parsed
-  2  usage error
+     the manifest has invalid reason codes, can't be parsed, or is not in any
+     target of the Xcode project; with --strict, also an incomplete scan
+  2  usage error (unknown option, --manifest without a file, folder or file not found)
 
 Run it after \`pod install\` so ios/Pods is included.`;
 
 function parse(argv) {
-  const o = { dir: undefined, manifest: undefined, pods: true, verbose: false, json: false, snippet: false };
+  const o = { dir: undefined, manifest: undefined, pods: true, strict: false, verbose: false, json: false, snippet: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') o.help = true;
@@ -43,8 +46,12 @@ function parse(argv) {
     else if (a === '--verbose') o.verbose = true;
     else if (a === '--snippet') o.snippet = true;
     else if (a === '--no-pods') o.pods = false;
-    else if (a === '--manifest') o.manifest = argv[++i];
-    else if (a.startsWith('--manifest=')) o.manifest = a.slice(11);
+    else if (a === '--strict') o.strict = true;
+    else if (a === '--manifest' || a.startsWith('--manifest=')) {
+      const v = a === '--manifest' ? argv[++i] : a.slice(11);
+      if (!v || (a === '--manifest' && v.startsWith('--'))) throw new Error('--manifest needs a file: --manifest path/to/PrivacyInfo.xcprivacy');
+      o.manifest = v;
+    }
     else if (a.startsWith('-')) throw new Error(`Unknown option: ${a}`);
     else if (!o.dir) o.dir = a;
     else throw new Error(`Unexpected argument: ${a}`);
@@ -66,7 +73,7 @@ try {
   if (!fs.existsSync(path.join(dir, 'node_modules')) && !fs.existsSync(path.join(dir, 'ios'))) {
     throw new Error(`${path.resolve(dir)} doesn't look like a React Native project (no node_modules or ios folder)`);
   }
-  const result = checkPrivacyManifest(dir, { manifest: o.manifest, pods: o.pods });
+  const result = checkPrivacyManifest(dir, { manifest: o.manifest, pods: o.pods, strict: o.strict });
   if (o.json) console.log(JSON.stringify(result, null, 2));
   else {
     printReport(result, { verbose: o.verbose });

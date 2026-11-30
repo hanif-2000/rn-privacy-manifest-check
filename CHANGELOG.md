@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.3.0
+
+Fixes for false passes and false failures found in an audit of 0.2.1, and a new `--strict` flag.
+
+### False passes fixed
+- **`stat()`-family calls in Swift were missed** (regression in 0.2.0): `if stat(…)`, `guard lstat(…)`, `while fstat(…)`, `Darwin.stat(…)`, a call after an argument label (`result: stat(…)`), after an ALL_CAPS macro, or with `(` on the next line. Declarations, member calls and the Swift `stat()` struct initialiser are still not flagged.
+- **Podspecs:** a commented-out `# s.resource_bundles = { … }` line no longer counts as bundling the manifest, and the name of a resource bundle is no longer treated as a file pattern.
+- **Incomplete scans are reported.** Pods in `Podfile.lock` that could not be scanned — `ios/Pods` missing, a pod not in `ios/Pods`, a `:path` that doesn't exist — are listed in a warning. `--strict` exits 1 for these, and when no native package was scanned at all.
+- A pod whose podspec takes `source_files` from outside its folder (`"../cpp/**/*.{h,cpp}"`) now has those folders scanned too.
+- **App manifest:** a `PrivacyInfo.xcprivacy` inside an `.xcframework`, `.framework`, `.bundle` or local pod under `ios/` is never picked as the app's. Extensions are also recognised by any `*Info.plist` with `NSExtension`. A manifest that is in `ios/` but in no target of `project.pbxproj` now fails (Xcode would not bundle it). `app.json` is no longer used when `ios/` holds a native project without a manifest.
+- Code in app folders named `docs`, `vendor`, `example`, `test` or ending in `Tests` (below the top level), and in any folder of a pod in `ios/Pods`, is now scanned. See the README for the exact skip lists.
+- A plist whose top level is not a dictionary is an error, not an empty manifest.
+- `attrs[@"NSFileModificationDate"]` (the key as a string), `mach_absolute_time` used as a function pointer, and code inside raw-string interpolation (`#"\#(…)"#`) are detected.
+
+### False failures fixed
+- Swift member chains continued on a new line (`asset⏎ .creationDate`) and patterns (`case .modificationDate:`) are no longer read as `FileAttributeKey`.
+- A local pod kept inside `ios/` is scanned once, as the pod, so its bundled manifest covers it.
+- App extensions are scanned separately and checked against their own manifest; their usage is no longer charged to the main app.
+- `%w[…]` word lists and `s.resource_bundles['name'] = […]` in a podspec are understood.
+- A `Podfile.lock` with CRLF line endings and unquoted `:path` values is read.
+- Code the preprocessor drops in an iOS build (`#if 0`, `#if os(macOS)`, `#if TARGET_OS_OSX`, `#ifdef __ANDROID__`, …) is not scanned. `let systemUptime = …` (a local name) is not flagged.
+
+### CLI and messages
+- New `--strict` option.
+- `--manifest` without a file (or `--manifest=`) is a usage error (exit 2) instead of being ignored.
+- A `--manifest` file that can't be parsed exits 1 with the parse error, like an auto-detected one (it exited 2). A file that doesn't exist still exits 2.
+- A manifest with the wrong shape (`NSPrivacyAccessedAPITypes` that is not an array of dictionaries), in a file or in `app.json`, is reported in plain words instead of a JavaScript error.
+- A package manifest that can't be parsed is named under `PKG MFST` instead of being ignored.
+- A warning names the other candidates when more than one `PrivacyInfo.xcprivacy` could be the app's.
+
+### JSON / API
+- New fields: `manifestNotInTarget`, `notScanned` (`[{pod, reason, path?}]`), `complete`, `strict`, `summary.podsNotScanned`. `usedBy[].kind` can be `extension`.
+- `checkPrivacyManifest(dir, { strict: true })` makes `ok` false for an incomplete scan.
+- `declaredApis()` throws on a wrongly shaped manifest instead of returning an empty map.
+
+### Behaviour changes to be aware of
+- File and line counts can go down: code in non-iOS `#if` branches is no longer reported.
+- `summary.packagesScanned` does not count app extensions.
+
 ## 0.2.1
 
 - npm homepage and README now link to [LightCode](https://lightcode.in). No code changes.

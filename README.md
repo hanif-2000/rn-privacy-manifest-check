@@ -18,10 +18,11 @@ Find which React Native packages use Apple's **required reason APIs** — and ch
 npx rn-privacy-manifest-check
 ```
 
-- Scans the native iOS code CocoaPods actually links (from `ios/Podfile.lock`), plus `ios/Pods` and **your app's own code in `ios/`**. Without a `Podfile.lock` it scans every npm package with a `.podspec` (including Expo modules, whose podspec lives in `ios/`), nested `node_modules` and the pnpm store
+- Scans the native iOS code CocoaPods actually links (from `ios/Podfile.lock`), plus `ios/Pods` and **your app's own code in `ios/`** (app extensions are checked against their own manifest). Without a `Podfile.lock` it scans every npm package with a `.podspec` (including Expo modules, whose podspec lives in `ios/`), nested `node_modules` and the pnpm store
+- Warns when pods listed in `Podfile.lock` could not be scanned (no `ios/Pods`, a `:path` that doesn't exist); `--strict` turns that into a failure
 - Detects all five categories Apple lists: file timestamp, system boot time, disk space, active keyboards and user defaults
 - Tells you **which package** uses each API (and, with `--verbose`, the exact file and line)
-- Checks your manifest: missing categories, **reason codes that aren't valid for the category**, unknown category names, and manifests that can't be parsed
+- Checks your manifest: missing categories, **reason codes that aren't valid for the category**, unknown category names, manifests that can't be parsed, and a manifest that sits in `ios/` but isn't in any target of the Xcode project
 - Recognises packages that ship their own privacy manifest, and only counts it when the package's podspec actually bundles it (`resources` / `resource_bundles`) with valid reason codes
 - Supports bare React Native (finds the main app target's `PrivacyInfo.xcprivacy`, skipping app extensions) and Expo (`ios.privacyManifests` in `app.json`)
 - `--snippet` prints the XML to paste in; zero dependencies; CI-friendly exit codes and `--json`
@@ -74,12 +75,14 @@ npx rn-privacy-manifest-check                 # current directory
 npx rn-privacy-manifest-check path/to/app     # another project
 npx rn-privacy-manifest-check --verbose       # file:line for every API use
 npx rn-privacy-manifest-check --snippet       # XML for the missing categories
+npx rn-privacy-manifest-check --strict        # also fail when the scan is incomplete
 ```
 
 | Option | Description |
 | --- | --- |
 | `--manifest <file>` | Use this `PrivacyInfo.xcprivacy` instead of auto-detecting |
 | `--no-pods` | Don't use `ios/Podfile.lock` or `ios/Pods`; scan npm packages with a `.podspec` (and your `ios/` code) only |
+| `--strict` | Also exit `1` when the scan is incomplete: no native package was scanned, or pods in `Podfile.lock` could not be scanned |
 | `--verbose` | Show file and line for each API use |
 | `--snippet` | Print the XML for missing categories, ready to paste |
 | `--json` | Machine-readable output |
@@ -90,23 +93,25 @@ npx rn-privacy-manifest-check --snippet       # XML for the missing categories
 | Code | Meaning |
 | --- | --- |
 | `0` | Every category in use is declared (or covered by manifests the packages bundle) |
-| `1` | A category is missing, relies on a package manifest that isn't bundled or has invalid codes, the manifest has invalid reason codes, or the manifest can't be parsed |
-| `2` | Usage error |
+| `1` | A category is missing, relies on a package manifest that isn't bundled or has invalid codes, the manifest has invalid reason codes, the manifest can't be parsed (including one passed with `--manifest`), or the manifest is not in any target of the Xcode project. With `--strict`: also when the scan is incomplete |
+| `2` | Usage error: unknown option, `--manifest` without a file, or a folder / manifest file that doesn't exist |
 
 ### In CI
 
 ```yaml
 - run: cd ios && pod install
-- run: npx rn-privacy-manifest-check
+- run: npx rn-privacy-manifest-check --strict
 ```
+
+`--strict` makes the step fail if `pod install` didn't run or a pod couldn't be scanned, instead of passing on a partial scan.
 
 ### From code
 
 ```js
 import { checkPrivacyManifest } from 'rn-privacy-manifest-check';
 
-const result = checkPrivacyManifest('.', { pods: true });
-console.log(result.ok, result.summary);
+const result = checkPrivacyManifest('.', { pods: true, strict: false });
+console.log(result.ok, result.complete, result.summary, result.notScanned);
 ```
 
 ## Statuses
@@ -114,18 +119,27 @@ console.log(result.ok, result.summary);
 | Status | Meaning |
 | --- | --- |
 | `DECLARED` | Used, and declared in your app's manifest with valid reason codes |
-| `MISSING` | Used by a package, but not declared anywhere |
+| `MISSING` | Used by a package, your app or an app extension, but not declared anywhere |
 | `INVALID` | Declared with a reason code that doesn't belong to that category, no reasons, or an unknown category name |
-| `PKG MFST` | Not in your manifest. A package has a manifest that declares it, but its podspec doesn't list that file as a resource (so it isn't bundled with the code), or it uses invalid reason codes. Fails — declare it in your app manifest |
-| `PACKAGES` | Not in your manifest, but every package using it bundles its own manifest that declares it with valid codes (or declare it yourself to be safe) |
+| `PKG MFST` | Not in your manifest. A package has a manifest that declares it, but its podspec doesn't list that file as a resource (so it isn't bundled with the code), it uses invalid reason codes, or it can't be parsed. Fails — declare it in your app manifest |
+| `PACKAGES` | Not in your manifest, but every package (or app extension) using it bundles its own manifest that declares it with valid codes (or declare it yourself to be safe) |
 | `UNUSED` | Declared, but no usage was found in the scanned native code |
 
 ## How it works, and its limits
 
-- **Which code:** if `ios/Podfile.lock` exists, the pods listed under `EXTERNAL SOURCES` with a `:path` (React Native and Expo modules, local pods) plus every folder in `ios/Pods`. Otherwise, every npm package with a `.podspec` in its root or up to two folders down, including nested `node_modules` and pnpm's `.pnpm` store. Your app's own `ios/` folder is always scanned, except `Pods`, `build`, `DerivedData` and `*Tests` folders. `windows/`, `macos/`, `visionos/` and `tvos/` folders are skipped.
-- It reads source files (`.m`, `.mm`, `.swift`, `.h`, `.c`, `.cpp`), removes comments and string contents, and matches the API names from [Apple's list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
-- **Which manifest:** `--manifest` if given. Otherwise a `PrivacyInfo.xcprivacy` under `ios/`, preferring the application target named in `*.xcodeproj/project.pbxproj`, then `ios/PrivacyInfo.xcprivacy`, then the folder with an `AppDelegate`. Manifests of app extensions are ignored (and listed). Then Expo's `ios.privacyManifests` in `app.json`. `app.config.js` / `app.config.ts` are **not executed**: the tool says so, and you can pass `--manifest` or check the generated `ios/` manifest instead.
-- **Package manifests:** a package's `PrivacyInfo.xcprivacy` counts only when the podspec that builds the code using the API lists it under `resources` / `resource_bundles` and its reason codes are valid. Podspecs that build that path in Ruby code (variables, `File.join`) aren't understood, and are reported as not bundled. For pods in `ios/Pods`, CocoaPods only installs files the spec lists, so a manifest found there counts.
+- **Which code:** if `ios/Podfile.lock` exists, the pods listed under `EXTERNAL SOURCES` with a `:path` (React Native and Expo modules, local pods) plus every folder in `ios/Pods`. For a `:path` pod, the pod's folder is scanned, and also any folder its podspec's `source_files` reach outside it (`"../cpp/**/*.{h,cpp}"`), as long as it stays inside the package. Without a `Podfile.lock`: every npm package with a `.podspec` in its root or up to two folders down, including nested `node_modules` and pnpm's `.pnpm` store.
+- **What is skipped:**
+  - In npm packages and local pods, at any depth: `node_modules`, `android`, `windows`, `macos`, `visionos`, `tvos`, `example`, `examples`, `Example`, `Examples`, `test`, `tests`, `Tests`, `__tests__`, `.git`, `.gradle`. Directly inside the scanned folder only: `docs`, `website`, `fixtures`. In the scanned folder or one level down: `build`.
+  - In `ios/Pods/<Pod>`: nothing (CocoaPods only keeps the files the pod's spec lists). `Headers`, `Target Support Files` and `Local Podspecs` are not pods and are not scanned.
+  - In your app's `ios/` folder: `Pods`, `build`, `DerivedData`, `fastlane`, `node_modules`, `vendor/bundle`, folders starting with `.`, `*.xcodeproj` / `*.xcworkspace`, and test targets (a folder directly in `ios/` named `*Tests`, or a test target in `project.pbxproj`). A local pod kept inside `ios/` is scanned as the pod, not as app code.
+- **App extensions:** a folder directly in `ios/` that is an extension target in `project.pbxproj`, or has an `*Info.plist` with `NSExtension`, is scanned on its own and checked against the `PrivacyInfo.xcprivacy` inside it. Its usage isn't charged to the main app, and its manifest is never used as the app's.
+- **Incomplete scans:** pods in the `PODS` list of `Podfile.lock` that are neither a local `:path` that exists nor a folder in `ios/Pods` are listed in a warning (and in `notScanned` in the JSON). The exit code doesn't change unless you pass `--strict`.
+- It reads source files (`.m`, `.mm`, `.swift`, `.h`, `.hpp`, `.c`, `.cc`, `.cpp`), removes comments and string contents, and matches the API names from [Apple's list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api). A string that is exactly a file-attribute key (`@"NSFileModificationDate"`) counts as a use.
+- Code the preprocessor drops in an iOS build is not scanned: `#if 0`, `#if os(macOS)` / `os(tvOS)` / …, `#if TARGET_OS_OSX` / `TARGET_OS_TV` / …, `#ifdef __ANDROID__` / `_WIN32`, and the `#else` of a branch that is always taken. Any condition it doesn't know (`#if DEBUG`, a library's own macro) is scanned on both sides.
+- `stat()`, `fstat()`, `statfs()` and the other C functions are matched as calls: not declarations (`int stat(const char *, …);`), member calls (`fs->stat(…)`) or the Swift struct initialiser `stat()`. Swift implicit members (`.creationDate`, `.modificationDate`, `.systemSize`, `.systemFreeSize`) are matched right after `[`, `(`, `,` or `:` — so `attrs[.creationDate]` and `forKey: .creationDate` are, but a member chain continued on a new line or `case .creationDate:` isn't. An argument such as `sort(by: .creationDate)` with your own enum is still flagged; it looks the same as a `FileAttributeKey`.
+- **Which manifest:** `--manifest` if given. Otherwise a `PrivacyInfo.xcprivacy` under `ios/` (up to four folders down), preferring the application target named in `*.xcodeproj/project.pbxproj`, then `ios/PrivacyInfo.xcprivacy`, then the folder with an `AppDelegate`. Manifests of app extensions are ignored (and listed); manifests inside `*.xcframework`, `*.framework`, `*.bundle`, `*.app`, `Pods`, `build`, `DerivedData`, `fastlane`, `vendor`, `node_modules` or a folder with a `.podspec` are never the app's. If more than one file qualifies, the report says which one was used. Then Expo's `ios.privacyManifests` in `app.json` — only when `ios/` holds no native project (no `.xcodeproj` / `.xcworkspace`, `Podfile` or `AppDelegate`): when it does, `ios/` is what gets built, and the report tells you to run `npx expo prebuild` or pass `--manifest`. `app.config.js` / `app.config.ts` are **not executed**: the tool says so, and you can pass `--manifest` or check the generated `ios/` manifest instead.
+- **Is the manifest in the app?** If `project.pbxproj` has resource build phases and none of them includes the chosen `PrivacyInfo.xcprivacy`, Xcode won't copy it into the app, and the check fails. This is skipped when it can't be told: with `--manifest`, with no Xcode project, or when the project uses Xcode 16 synchronized folders.
+- **Package manifests:** a package's `PrivacyInfo.xcprivacy` counts only when the podspec that builds the code using the API lists it under `resources` / `resource_bundles` and its reason codes are valid. Understood: strings, arrays, hashes (the bundle name is not a file), `%w[…]`, `s.resource_bundles['name'] = […]` and `.podspec.json`; commented-out lines are ignored. Podspecs that build that path in Ruby code (variables, `File.join`) aren't understood, and are reported as not bundled; Ruby conditions (`if … end`) are not evaluated. For pods in `ios/Pods`, CocoaPods only installs files the spec lists, so a manifest found there counts.
 - It's a static source scan: it can't see inside precompiled binaries (`.xcframework`), and a symbol may appear in code your app never calls. Use `--verbose` to review each match.
 - **Pick reason codes yourself.** The suggested code is the most common one for the category; Apple requires the reason to match how your app actually uses the API.
 

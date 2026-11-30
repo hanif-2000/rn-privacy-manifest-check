@@ -39,12 +39,16 @@ export function printReport(result, { verbose = false } = {}) {
   out.push(`${bold('rn-privacy-manifest-check')} ${dim(`· ${result.project}`)}`);
   out.push(dim(`manifest: ${result.manifest ?? 'none found (ios/<App>/PrivacyInfo.xcprivacy or expo.ios.privacyManifests)'}`));
   if (result.manifestError) out.push(red(`✖ could not parse the manifest: ${result.manifestError}`));
+  if (result.manifestNotInTarget) out.push(red('✖ this file is not in any target of the Xcode project (project.pbxproj), so Xcode does not copy it into the app — add it to the app target'));
   for (const w of result.warnings ?? []) out.push(yellow(`! ${w}`));
   out.push('');
 
-  if (!result.categories.length && !result.manifestError) {
+  const incomplete = result.strict && !result.complete;
+  const strictLine = red('✖ --strict: the scan is incomplete (see the warnings above), so this result is not a pass.');
+  if (!result.categories.length && !result.manifestError && !result.manifestNotInTarget) {
     const msg = `No required reason API usage found in native iOS code (${result.summary.packagesScanned} native packages scanned).`;
-    out.push(result.summary.packagesScanned ? green(`✔ ${msg}`) : yellow(`! ${msg}`));
+    out.push(result.complete ? green(`✔ ${msg}`) : yellow(`! ${msg}`));
+    if (incomplete) out.push(strictLine);
     console.log(out.join('\n'));
     return;
   }
@@ -69,7 +73,7 @@ export function printReport(result, { verbose = false } = {}) {
       out.push(dim(`              ${def.suggested}: ${def.reasons[def.suggested]}`));
     }
     if (c.status === 'covered-by-packages') {
-      out.push(dim('        each package declares it in its own manifest — make sure those manifests are bundled into your app'));
+      out.push(dim('        each package or extension declares it in its own manifest — make sure those manifests are bundled into your app'));
       out.push(dim('        (or add the category to your app manifest to be safe)'));
     }
     if (c.status === 'unused') out.push(dim('        declared, but no usage found in scanned native code'));
@@ -78,14 +82,17 @@ export function printReport(result, { verbose = false } = {}) {
 
   const s = result.summary;
   if (result.ok) {
-    out.push(green(`✔ Every required reason API category in use is covered (${s.packagesScanned} native packages scanned).`));
+    const line = `Every required reason API category in use is covered (${s.packagesScanned} native packages scanned).`;
+    out.push(result.complete ? green(`✔ ${line}`) : yellow(`! ${line} The scan was incomplete — see the warnings above.`));
   } else {
     const parts = [];
     if (s.missing) parts.push(`${s.missing} missing`);
     if (s.invalid) parts.push(`${s.invalid} invalid`);
     if (s.packageManifest) parts.push(`${s.packageManifest} relying on an unbundled/invalid package manifest`);
     if (result.manifestError) parts.push('manifest could not be parsed');
-    out.push(red(`✖ Privacy manifest needs changes: ${parts.join(', ')} (${s.packagesScanned} native packages scanned).`));
+    if (result.manifestNotInTarget) parts.push('manifest is not in an Xcode target');
+    if (parts.length) out.push(red(`✖ Privacy manifest needs changes: ${parts.join(', ')} (${s.packagesScanned} native packages scanned).`));
+    if (incomplete) out.push(strictLine);
   }
   if (!verbose) out.push(dim('Run with --verbose to see file and line for each API use.'));
   console.log(out.join('\n'));
