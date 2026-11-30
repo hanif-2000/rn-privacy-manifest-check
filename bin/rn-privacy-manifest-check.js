@@ -17,7 +17,8 @@ Usage
 
 Options
   --manifest <file>  Use this PrivacyInfo.xcprivacy instead of auto-detecting
-  --no-pods          Don't scan ios/Pods (only npm packages with a .podspec)
+  --no-pods          Don't use ios/Podfile.lock or ios/Pods (scan npm packages
+                     with a .podspec, and your ios/ code, only)
   --verbose          Show file and line for every API use
   --snippet          Print XML for the missing categories, ready to paste
   --json             Print machine-readable JSON
@@ -25,8 +26,9 @@ Options
   -h, --help         Show this help
 
 Exit codes
-  0  every category in use is declared (or covered by the packages' own manifests)
-  1  a category is missing, or the manifest has invalid reason codes
+  0  every category in use is declared (or covered by manifests the packages bundle)
+  1  a category is missing or relies on an unbundled/invalid package manifest,
+     the manifest has invalid reason codes, or it can't be parsed
   2  usage error
 
 Run it after \`pod install\` so ios/Pods is included.`;

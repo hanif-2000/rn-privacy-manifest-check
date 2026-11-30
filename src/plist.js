@@ -3,16 +3,29 @@
 function decode(s) {
   return s
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, h) => String.fromCodePoint(parseInt(h, 16)))
+    .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
+    .replace(/&amp;/g, '&');
 }
 
-/** Parse an XML plist string into plain JS values. */
+const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
+/** Parse an XML plist string into plain JS values. Throws on malformed input. */
 export function parsePlist(xml) {
-  const tokens = xml
+  const cleaned = xml
+    .replace(/^\uFEFF/, '')
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, s) => escapeXml(s))
     .replace(/<\?xml[\s\S]*?\?>/g, '')
     .replace(/<!DOCTYPE[\s\S]*?>/g, '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .match(/<\/?[a-zA-Z]+[^>]*>|[^<]+/g) ?? [];
+    .replace(/<!--[\s\S]*?-->/g, '');
+  const tokens = [];
+  const tokenRe = /<\/?[a-zA-Z]+[^>]*>|[^<]+|</g;
+  for (const m of cleaned.matchAll(tokenRe)) {
+    if (m[0] === '<') throw new Error(`Malformed XML near: ${cleaned.slice(m.index, m.index + 30).replace(/\s+/g, ' ')}`);
+    // Normalise tags: "<string >" / "</string >" / "<true />"
+    tokens.push(m[0].startsWith('<') ? m[0].replace(/\s+(?=\/?>)/, '').replace(/^<(\/?)\s*/, '<$1') : m[0]);
+  }
   let i = 0;
 
   const next = () => {
@@ -21,7 +34,11 @@ export function parsePlist(xml) {
   };
   const text = (tag) => {
     let out = '';
-    while (i < tokens.length && tokens[i] !== `</${tag}>`) out += tokens[i++];
+    while (i < tokens.length && tokens[i] !== `</${tag}>`) {
+      if (tokens[i].startsWith('<')) throw new Error(`Expected </${tag}>, got ${tokens[i]}`);
+      out += tokens[i++];
+    }
+    if (i >= tokens.length) throw new Error(`Unclosed <${tag}>`);
     i++; // closing tag
     return decode(out.trim());
   };
@@ -41,16 +58,20 @@ export function parsePlist(xml) {
       case '<dict/>': return {};
       case '<array>': {
         const arr = [];
-        for (let tk = next(); tk && tk.replace(/\s/g, '') !== '</array>'; tk = next()) arr.push(value(tk));
+        let tk = next();
+        for (; tk && tk.replace(/\s/g, '') !== '</array>'; tk = next()) arr.push(value(tk));
+        if (!tk) throw new Error('Unclosed <array>');
         return arr;
       }
       case '<dict>': {
         const obj = {};
-        for (let tk = next(); tk && tk.replace(/\s/g, '') !== '</dict>'; tk = next()) {
+        let tk = next();
+        for (; tk && tk.replace(/\s/g, '') !== '</dict>'; tk = next()) {
           if (tk.replace(/\s/g, '') !== '<key>') throw new Error(`Expected <key> in plist dict, got ${tk}`);
           const key = text('key');
           obj[key] = value(next());
         }
+        if (!tk) throw new Error('Unclosed <dict>');
         return obj;
       }
       default:
@@ -59,8 +80,12 @@ export function parsePlist(xml) {
   }
 
   let tok = next();
-  if (tok?.replace(/\s/g, '').startsWith('<plist')) tok = next();
-  return value(tok);
+  const wrapped = tok?.replace(/\s/g, '').startsWith('<plist');
+  if (wrapped) tok = next();
+  if (!tok) throw new Error('Empty property list');
+  const result = value(tok);
+  if (wrapped && next()?.replace(/\s/g, '') !== '</plist>') throw new Error('Expected </plist> after the root value');
+  return result;
 }
 
 /**

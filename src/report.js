@@ -13,6 +13,7 @@ const TAG = {
   missing: () => red('✖ MISSING '),
   invalid: () => red('✖ INVALID '),
   'covered-by-packages': () => yellow('! PACKAGES'),
+  'package-manifest': () => red('✖ PKG MFST'),
   unused: () => dim('– UNUSED  '),
 };
 
@@ -21,6 +22,13 @@ function usedByLine(c, verbose) {
   for (const u of c.usedBy) {
     const cov = u.coveredByOwnManifest ? dim(' (declared in its own manifest)') : '';
     out.push(`        used by: ${u.package}${cov} — ${u.symbols.join(', ')}`);
+    // Package-manifest problems only matter when the app manifest doesn't declare the category.
+    if (!c.declaredReasons) {
+      const probs = u.manifestProblems ?? [];
+      const shown = verbose ? probs : probs.slice(0, 2);
+      for (const p of shown) out.push(yellow(`          ! ${p}`));
+      if (shown.length < probs.length) out.push(dim(`          ! …and ${probs.length - shown.length} more (--verbose)`));
+    }
     if (verbose) for (const l of u.locations.slice(0, 20)) out.push(dim(`                 ${l.file}:${l.line}  ${l.symbol}`));
   }
   return out;
@@ -30,15 +38,18 @@ export function printReport(result, { verbose = false } = {}) {
   const out = [];
   out.push(`${bold('rn-privacy-manifest-check')} ${dim(`· ${result.project}`)}`);
   out.push(dim(`manifest: ${result.manifest ?? 'none found (ios/<App>/PrivacyInfo.xcprivacy or expo.ios.privacyManifests)'}`));
+  if (result.manifestError) out.push(red(`✖ could not parse the manifest: ${result.manifestError}`));
+  for (const w of result.warnings ?? []) out.push(yellow(`! ${w}`));
   out.push('');
 
-  if (!result.categories.length) {
-    out.push(green('✔ No required reason API usage found in native iOS code.'));
+  if (!result.categories.length && !result.manifestError) {
+    const msg = `No required reason API usage found in native iOS code (${result.summary.packagesScanned} native packages scanned).`;
+    out.push(result.summary.packagesScanned ? green(`✔ ${msg}`) : yellow(`! ${msg}`));
     console.log(out.join('\n'));
     return;
   }
 
-  const order = { missing: 0, invalid: 1, 'covered-by-packages': 2, ok: 3, unused: 4 };
+  const order = { missing: 0, invalid: 1, 'package-manifest': 2, 'covered-by-packages': 3, ok: 4, unused: 5 };
   for (const c of [...result.categories].sort((a, b) => order[a.status] - order[b.status])) {
     out.push(`${TAG[c.status]()}  ${bold(c.label)} ${dim(c.category)}`);
     if (c.declaredReasons) out.push(`        declared reasons: ${c.declaredReasons.join(', ') || red('(none)')}`);
@@ -48,7 +59,11 @@ export function printReport(result, { verbose = false } = {}) {
       out.push(`        valid codes: ${Object.keys(CATEGORIES[c.category].reasons).join(', ')}`);
     }
     out.push(...usedByLine(c, verbose));
-    if (c.status === 'missing') {
+    if (c.status === 'package-manifest') {
+      out.push('        a package manifest declares it, but it is not bundled with the code that uses it, or its reason codes are invalid —');
+      out.push('        it cannot be relied on. Declare the category in your app manifest, or fix the package (patch its podspec / manifest).');
+    }
+    if (c.status === 'missing' || c.status === 'package-manifest') {
       const def = CATEGORIES[c.category];
       out.push(`        fix:  add ${c.category} with a reason that matches your use, e.g. ${bold(def.suggested)}`);
       out.push(dim(`              ${def.suggested}: ${def.reasons[def.suggested]}`));
@@ -68,6 +83,8 @@ export function printReport(result, { verbose = false } = {}) {
     const parts = [];
     if (s.missing) parts.push(`${s.missing} missing`);
     if (s.invalid) parts.push(`${s.invalid} invalid`);
+    if (s.packageManifest) parts.push(`${s.packageManifest} relying on an unbundled/invalid package manifest`);
+    if (result.manifestError) parts.push('manifest could not be parsed');
     out.push(red(`✖ Privacy manifest needs changes: ${parts.join(', ')} (${s.packagesScanned} native packages scanned).`));
   }
   if (!verbose) out.push(dim('Run with --verbose to see file and line for each API use.'));
@@ -76,7 +93,7 @@ export function printReport(result, { verbose = false } = {}) {
 
 /** XML snippet with the missing categories, ready to paste into PrivacyInfo.xcprivacy. */
 export function snippet(result) {
-  const missing = result.categories.filter((c) => c.status === 'missing');
+  const missing = result.categories.filter((c) => c.status === 'missing' || c.status === 'package-manifest');
   if (!missing.length) return '';
   const dicts = missing.map((c) => `\t\t<dict>
 \t\t\t<key>NSPrivacyAccessedAPIType</key>
