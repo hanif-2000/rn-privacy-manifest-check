@@ -18,12 +18,12 @@ Find which React Native packages use Apple's **required reason APIs** — and ch
 npx rn-privacy-manifest-check
 ```
 
-- Scans the native iOS code of every npm package with a `.podspec`, plus `ios/Pods`
+- Scans the native iOS code CocoaPods actually links (from `ios/Podfile.lock`), plus `ios/Pods` and **your app's own code in `ios/`**. Without a `Podfile.lock` it scans every npm package with a `.podspec` (including Expo modules, whose podspec lives in `ios/`), nested `node_modules` and the pnpm store
 - Detects all five categories Apple lists: file timestamp, system boot time, disk space, active keyboards and user defaults
 - Tells you **which package** uses each API (and, with `--verbose`, the exact file and line)
-- Checks your manifest: missing categories, **reason codes that aren't valid for the category**, unknown category names
-- Recognises packages that ship their own privacy manifest
-- Supports bare React Native (`ios/<App>/PrivacyInfo.xcprivacy`) and Expo (`ios.privacyManifests` in `app.json`)
+- Checks your manifest: missing categories, **reason codes that aren't valid for the category**, unknown category names, and manifests that can't be parsed
+- Recognises packages that ship their own privacy manifest, and only counts it when the package's podspec actually bundles it (`resources` / `resource_bundles`) with valid reason codes
+- Supports bare React Native (finds the main app target's `PrivacyInfo.xcprivacy`, skipping app extensions) and Expo (`ios.privacyManifests` in `app.json`)
 - `--snippet` prints the XML to paste in; zero dependencies; CI-friendly exit codes and `--json`
 
 ## Why
@@ -32,14 +32,14 @@ Apple requires apps to declare why they use certain APIs (`UserDefaults`, file t
 
 ## Example
 
-Real output on a sample project:
+Output from a small test project. The package names are made up for the example, and the project path is shortened:
 
 ```text
 rn-privacy-manifest-check · MyApp
 manifest: MyApp/ios/MyApp/PrivacyInfo.xcprivacy
 
 ✖ MISSING   System boot time NSPrivacyAccessedAPICategorySystemBootTime
-        used by: react-native-fast-timer@3.2.0 — mach_absolute_time()
+        used by: expo-timer@1.0.0 — mach_absolute_time()
         fix:  add NSPrivacyAccessedAPICategorySystemBootTime with a reason that matches your use, e.g. 35F9.1
               35F9.1: Measure time elapsed between events within the app, or to enable timers.
 
@@ -47,14 +47,22 @@ manifest: MyApp/ios/MyApp/PrivacyInfo.xcprivacy
         declared reasons: C617.1
         not valid for this category: C617.1
         valid codes: 85F4.1, E174.1, 7D9E.1, B728.1
-        used by: react-native-device-info@14.1.1 — FileAttributeKey.systemFreeSize
+        used by: rn-disk-utils@2.1.0 — FileAttributeKey.systemFreeSize
+
+✖ PKG MFST  File timestamp NSPrivacyAccessedAPICategoryFileTimestamp
+        used by: rn-prefs@0.4.0 — NSFileModificationDate
+          ! node_modules/rn-prefs/ios/PrivacyInfo.xcprivacy declares it, but the podspec that builds this code (rn-prefs.podspec) does not list that file in resources/resource_bundles, so it is not bundled with it
+        a package manifest declares it, but it is not bundled with the code that uses it, or its reason codes are invalid —
+        it cannot be relied on. Declare the category in your app manifest, or fix the package (patch its podspec / manifest).
+        fix:  add NSPrivacyAccessedAPICategoryFileTimestamp with a reason that matches your use, e.g. C617.1
+              C617.1: Access timestamps, size or metadata of files inside the app container, app group container or CloudKit container.
 
 ✔ DECLARED  User defaults NSPrivacyAccessedAPICategoryUserDefaults
         declared reasons: CA92.1
-        used by: @acme/prefs@3.2.0 — UserDefaults
-        used by: react-native-device-info@14.1.1 — UserDefaults
+        used by: your app (ios/) — UserDefaults
 
-✖ Privacy manifest needs changes: 1 missing, 1 invalid (3 native packages scanned).
+✖ Privacy manifest needs changes: 1 missing, 1 invalid, 1 relying on an unbundled/invalid package manifest (3 native packages scanned).
+Run with --verbose to see file and line for each API use.
 ```
 
 ## Usage
@@ -71,7 +79,7 @@ npx rn-privacy-manifest-check --snippet       # XML for the missing categories
 | Option | Description |
 | --- | --- |
 | `--manifest <file>` | Use this `PrivacyInfo.xcprivacy` instead of auto-detecting |
-| `--no-pods` | Only scan npm packages, not `ios/Pods` |
+| `--no-pods` | Don't use `ios/Podfile.lock` or `ios/Pods`; scan npm packages with a `.podspec` (and your `ios/` code) only |
 | `--verbose` | Show file and line for each API use |
 | `--snippet` | Print the XML for missing categories, ready to paste |
 | `--json` | Machine-readable output |
@@ -81,8 +89,8 @@ npx rn-privacy-manifest-check --snippet       # XML for the missing categories
 
 | Code | Meaning |
 | --- | --- |
-| `0` | Every category in use is declared (or covered by the packages' own manifests) |
-| `1` | A category is missing, or the manifest has invalid reason codes |
+| `0` | Every category in use is declared (or covered by manifests the packages bundle) |
+| `1` | A category is missing, relies on a package manifest that isn't bundled or has invalid codes, the manifest has invalid reason codes, or the manifest can't be parsed |
 | `2` | Usage error |
 
 ### In CI
@@ -108,12 +116,16 @@ console.log(result.ok, result.summary);
 | `DECLARED` | Used, and declared in your app's manifest with valid reason codes |
 | `MISSING` | Used by a package, but not declared anywhere |
 | `INVALID` | Declared with a reason code that doesn't belong to that category, no reasons, or an unknown category name |
-| `PACKAGES` | Not in your manifest, but every package using it declares it in its own manifest — make sure those manifests end up in your app bundle (or declare it yourself to be safe) |
+| `PKG MFST` | Not in your manifest. A package has a manifest that declares it, but its podspec doesn't list that file as a resource (so it isn't bundled with the code), or it uses invalid reason codes. Fails — declare it in your app manifest |
+| `PACKAGES` | Not in your manifest, but every package using it bundles its own manifest that declares it with valid codes (or declare it yourself to be safe) |
 | `UNUSED` | Declared, but no usage was found in the scanned native code |
 
 ## How it works, and its limits
 
-- It reads source files (`.m`, `.mm`, `.swift`, `.h`, `.c`, `.cpp`) of each npm package that has a `.podspec`, and each folder in `ios/Pods`, strips comments, and matches the API names from [Apple's list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+- **Which code:** if `ios/Podfile.lock` exists, the pods listed under `EXTERNAL SOURCES` with a `:path` (React Native and Expo modules, local pods) plus every folder in `ios/Pods`. Otherwise, every npm package with a `.podspec` in its root or up to two folders down, including nested `node_modules` and pnpm's `.pnpm` store. Your app's own `ios/` folder is always scanned, except `Pods`, `build`, `DerivedData` and `*Tests` folders. `windows/`, `macos/`, `visionos/` and `tvos/` folders are skipped.
+- It reads source files (`.m`, `.mm`, `.swift`, `.h`, `.c`, `.cpp`), removes comments and string contents, and matches the API names from [Apple's list](https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api).
+- **Which manifest:** `--manifest` if given. Otherwise a `PrivacyInfo.xcprivacy` under `ios/`, preferring the application target named in `*.xcodeproj/project.pbxproj`, then `ios/PrivacyInfo.xcprivacy`, then the folder with an `AppDelegate`. Manifests of app extensions are ignored (and listed). Then Expo's `ios.privacyManifests` in `app.json`. `app.config.js` / `app.config.ts` are **not executed**: the tool says so, and you can pass `--manifest` or check the generated `ios/` manifest instead.
+- **Package manifests:** a package's `PrivacyInfo.xcprivacy` counts only when the podspec that builds the code using the API lists it under `resources` / `resource_bundles` and its reason codes are valid. Podspecs that build that path in Ruby code (variables, `File.join`) aren't understood, and are reported as not bundled. For pods in `ios/Pods`, CocoaPods only installs files the spec lists, so a manifest found there counts.
 - It's a static source scan: it can't see inside precompiled binaries (`.xcframework`), and a symbol may appear in code your app never calls. Use `--verbose` to review each match.
 - **Pick reason codes yourself.** The suggested code is the most common one for the category; Apple requires the reason to match how your app actually uses the API.
 

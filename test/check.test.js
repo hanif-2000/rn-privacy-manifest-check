@@ -41,7 +41,7 @@ function project({ appManifest, packages = {}, appJson } = {}) {
     const dir = path.join(root, 'node_modules', name);
     fs.mkdirSync(path.join(dir, 'ios'), { recursive: true });
     fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version: '1.0.0' }));
-    if (pkg.podspec !== false) fs.writeFileSync(path.join(dir, `${name.replace('/', '-')}.podspec`), 'Pod::Spec.new');
+    if (pkg.podspec !== false) fs.writeFileSync(path.join(dir, `${name.replace('/', '-')}.podspec`), pkg.podspec ?? 'Pod::Spec.new');
     for (const [file, src] of Object.entries(pkg.files ?? {})) fs.writeFileSync(path.join(dir, 'ios', file), src);
     if (pkg.manifest) fs.writeFileSync(path.join(dir, 'ios', 'PrivacyInfo.xcprivacy'), manifestXml(pkg.manifest));
   }
@@ -113,11 +113,12 @@ test('invalid reason codes and unknown categories fail', () => {
   assert.equal(r.ok, false);
 });
 
-test("a package's own privacy manifest counts as covered (with a warning)", () => {
+test("a package's own privacy manifest counts as covered (with a warning) when its podspec bundles it", () => {
   const root = project({
     appManifest: [],
     packages: {
       'sdk-with-manifest': {
+        podspec: "Pod::Spec.new do |s|\n  s.resource_bundles = { 'SdkPrivacy' => ['ios/PrivacyInfo.xcprivacy'] }\nend",
         files: { 'D.m': 'attrs[NSFileSystemFreeSize];' },
         manifest: [['NSPrivacyAccessedAPICategoryDiskSpace', ['E174.1']]],
       },

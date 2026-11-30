@@ -2,25 +2,34 @@
 // and the approved reason codes.
 // Source: https://developer.apple.com/documentation/bundleresources/describing-use-of-required-reason-api
 
+// Swift implicit member expression: `.modificationDate` preceded by `[`, `(`,
+// `,`, `:` or whitespace — not `asset.creationDate`, `x?.creationDate` or `\.creationDate`.
+const IMPLICIT = '(?<![\\w)\\]?!\\\\.])';
+// A C function call: not a member (`obj.stat(`, `obj->stat(`), not part of a
+// longer name (`xfstat(`), and not a declaration with a return type in front
+// (`void stat(jsi::Runtime &rt, …)` in generated TurboModule specs).
+const NOT_A_TYPE = '(?!(?:return|else|case|do|try|await|throw|co_return|co_await)\\b)';
+const fn = (name) => new RegExp(`(?<![\\w.]|->|(?:^|[^\\w:])${NOT_A_TYPE}[A-Za-z_][\\w:<>]*[*&]?\\s+)${name}\\s*\\(`);
+
 export const CATEGORIES = {
   NSPrivacyAccessedAPICategoryFileTimestamp: {
     label: 'File timestamp',
     patterns: [
       [/\bNSFileCreationDate\b/, 'NSFileCreationDate'],
       [/\bNSFileModificationDate\b/, 'NSFileModificationDate'],
-      [/\bFileAttributeKey\.creationDate\b|\[\s*\.creationDate\s*\]/, 'FileAttributeKey.creationDate'],
-      [/\bFileAttributeKey\.modificationDate\b|\[\s*\.modificationDate\s*\]/, 'FileAttributeKey.modificationDate'],
-      [/\bfileModificationDate\b/, 'UIDocument.fileModificationDate'],
+      [new RegExp(`\\bFileAttributeKey\\.creationDate\\b|${IMPLICIT}\\.creationDate\\b`), 'FileAttributeKey.creationDate'],
+      [new RegExp(`\\bFileAttributeKey\\.modificationDate\\b|${IMPLICIT}\\.modificationDate\\b`), 'FileAttributeKey.modificationDate'],
+      [/\bfileModificationDate\b/, 'fileModificationDate'],
       [/\b(NSURLContentModificationDateKey|contentModificationDateKey)\b/, 'contentModificationDateKey'],
       [/\b(NSURLCreationDateKey|creationDateKey)\b/, 'creationDateKey'],
       [/\bgetattrlist\s*\(/, 'getattrlist()'],
       [/\bgetattrlistbulk\s*\(/, 'getattrlistbulk()'],
       [/\bfgetattrlist\s*\(/, 'fgetattrlist()'],
       [/\bgetattrlistat\s*\(/, 'getattrlistat()'],
-      [/(?<![\w.])stat\s*\(/, 'stat()'],
-      [/\bfstat\s*\(/, 'fstat()'],
-      [/\bfstatat\s*\(/, 'fstatat()'],
-      [/\blstat\s*\(/, 'lstat()'],
+      [fn('stat'), 'stat()'],
+      [fn('fstat'), 'fstat()'],
+      [fn('fstatat'), 'fstatat()'],
+      [fn('lstat'), 'lstat()'],
     ],
     reasons: {
       'DDA9.1': 'Display file timestamps to the person using the device (not sent off-device).',
@@ -50,12 +59,12 @@ export const CATEGORIES = {
       [/\b(NSURLVolumeAvailableCapacityForImportantUsageKey|volumeAvailableCapacityForImportantUsageKey)\b/, 'volumeAvailableCapacityForImportantUsageKey'],
       [/\b(NSURLVolumeAvailableCapacityForOpportunisticUsageKey|volumeAvailableCapacityForOpportunisticUsageKey)\b/, 'volumeAvailableCapacityForOpportunisticUsageKey'],
       [/\b(NSURLVolumeTotalCapacityKey|volumeTotalCapacityKey)\b/, 'volumeTotalCapacityKey'],
-      [/\bNSFileSystemFreeSize\b|\bFileAttributeKey\.systemFreeSize\b|\[\s*\.systemFreeSize\s*\]/, 'FileAttributeKey.systemFreeSize'],
-      [/\bNSFileSystemSize\b|\bFileAttributeKey\.systemSize\b|\[\s*\.systemSize\s*\]/, 'FileAttributeKey.systemSize'],
-      [/\bstatfs\s*\(/, 'statfs()'],
-      [/\bstatvfs\s*\(/, 'statvfs()'],
-      [/\bfstatfs\s*\(/, 'fstatfs()'],
-      [/\bfstatvfs\s*\(/, 'fstatvfs()'],
+      [new RegExp(`\\bNSFileSystemFreeSize\\b|\\bFileAttributeKey\\.systemFreeSize\\b|${IMPLICIT}\\.systemFreeSize\\b`), 'FileAttributeKey.systemFreeSize'],
+      [new RegExp(`\\bNSFileSystemSize\\b|\\bFileAttributeKey\\.systemSize\\b|${IMPLICIT}\\.systemSize\\b`), 'FileAttributeKey.systemSize'],
+      [fn('statfs'), 'statfs()'],
+      [fn('statvfs'), 'statvfs()'],
+      [fn('fstatfs'), 'fstatfs()'],
+      [fn('fstatvfs'), 'fstatvfs()'],
       [/\bgetattrlist\s*\(/, 'getattrlist()'],
       [/\bfgetattrlist\s*\(/, 'fgetattrlist()'],
       [/\bgetattrlistat\s*\(/, 'getattrlistat()'],
