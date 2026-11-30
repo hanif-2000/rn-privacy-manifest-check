@@ -1,6 +1,6 @@
 {
   "name": "rn-privacy-manifest-check",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Find which React Native packages use Apple's required reason APIs and check your app's PrivacyInfo.xcprivacy declares them — before App Store Connect emails you about it.",
   "type": "module",
   "bin": {
@@ -17,5 +17,5 @@
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/hanif-2000/rn-privacy-manifest-check.git" },
   "bugs": { "url": "https://github.com/hanif-2000/rn-privacy-manifest-check/issues" },
-  "homepage": "https://github.com/hanif-2000/rn-privacy-manifest-check#readme"
+  "homepage": "https://lightcode.in"
 }

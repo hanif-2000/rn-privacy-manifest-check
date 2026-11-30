@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- npm homepage and README now link to [LightCode](https://lightcode.in). No code changes.
+- Tests: app-manifest path checks compare with `/`, so they pass on Windows too (the tool itself already picked the right file there).
+
 ## 0.2.0
 
 Fixes for false passes (the tool said OK when usage was not covered) and false failures.
