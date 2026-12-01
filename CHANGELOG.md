@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1
+
+### Added — TypeScript types for the programmatic API
+- `src/index.d.ts` types every export: `checkPrivacyManifest` (options and the full result: `categories`, `usedBy`, `locations`, `notScanned`, `summary`, …), `CATEGORIES`, `parsePlist`, `declaredApis`, `scanSource` and `stripComments`.
+- `package.json` points `types` and the `exports` `types` condition at it. No change to the CLI or to results.
+
 ## 0.3.0
 
 Fixes for false passes and false failures found in an audit of 0.2.1, and a new `--strict` flag.

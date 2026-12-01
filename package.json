@@ -1,12 +1,18 @@
 {
   "name": "rn-privacy-manifest-check",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Find which React Native packages use Apple's required reason APIs and check your app's PrivacyInfo.xcprivacy declares them — before App Store Connect emails you about it.",
   "type": "module",
   "bin": {
     "rn-privacy-manifest-check": "bin/rn-privacy-manifest-check.js"
   },
-  "exports": "./src/index.js",
+  "types": "./src/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    }
+  },
   "files": ["bin", "src", "README.md", "LICENSE"],
   "scripts": {
     "test": "node --test"
