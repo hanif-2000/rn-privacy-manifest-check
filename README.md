@@ -143,6 +143,16 @@ console.log(result.ok, result.complete, result.summary, result.notScanned);
 - It's a static source scan: it can't see inside precompiled binaries (`.xcframework`), and a symbol may appear in code your app never calls. Use `--verbose` to review each match.
 - **Pick reason codes yourself.** The suggested code is the most common one for the category; Apple requires the reason to match how your app actually uses the API.
 
+## More packages by Hanif Mohammad
+
+- [rn-firebase-notifications-kit](https://www.npmjs.com/package/rn-firebase-notifications-kit) — Firebase push notifications for React Native in two calls, plus a doctor command that checks your native setup.
+- [rn-16kb-check](https://www.npmjs.com/package/rn-16kb-check) — Check APK/AAB builds for Google Play's 16 KB page size requirement and name the package behind each failing library. Also [runs in the browser](https://lightcode.in/tools/16kb-check).
+- [eas-config-check](https://www.npmjs.com/package/eas-config-check) — Catch Expo / EAS config mismatches (projectId, bundle IDs, updates URL) before they break a build. Also [runs in the browser](https://lightcode.in/tools/eas-config-check).
+- [use-timezone-overlap](https://www.npmjs.com/package/use-timezone-overlap) — A React / React Native hook that shows your working hours in the visitor's time zone.
+- [react-native-step-loader](https://www.npmjs.com/package/react-native-step-loader) — A blocking modal for multi-step async work, with progress, slow-step warnings and retry from the failed step.
+
+All packages, with download counts: [hanif-2000.github.io/open-source](https://hanif-2000.github.io/open-source/). Built by [LightCode](https://lightcode.in).
+
 ## Sponsors
 
 This tool is free and MIT-licensed. Sponsorship pays for keeping it up to date with new store rules and new React Native / Expo versions.
