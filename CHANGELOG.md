@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.3
+
+### Docs
+
+- README links to the [browser version](https://lightcode.in/tools/privacy-manifest-check), which runs this package's own scan with nothing uploaded. No code changes.
+
 ## 0.3.2
 
 ### Docs
