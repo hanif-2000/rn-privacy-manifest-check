@@ -20,6 +20,8 @@ npx rn-privacy-manifest-check
 
 **No terminal handy?** Drop your project folder into the **[browser version at lightcode.in/tools/privacy-manifest-check](https://lightcode.in/tools/privacy-manifest-check?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check)** — the same scan, run on your computer with nothing uploaded. It can also read Apple's ITMS-91053 email and write the fixed `PrivacyInfo.xcprivacy` for you.
 
+**Want the full walkthrough?** Read the guide: [ITMS-91053 in a React Native app: find which package needs a privacy manifest reason, then fix it](https://lightcode.in/blog/react-native-privacy-manifest-itms-91053?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check).
+
 - Scans the native iOS code CocoaPods actually links (from `ios/Podfile.lock`), plus `ios/Pods` and **your app's own code in `ios/`** (app extensions are checked against their own manifest). Without a `Podfile.lock` it scans every npm package with a `.podspec` (including Expo modules, whose podspec lives in `ios/`), nested `node_modules` and the pnpm store
 - Warns when pods listed in `Podfile.lock` could not be scanned (no `ios/Pods`, a `:path` that doesn't exist); `--strict` turns that into a failure
 - Detects all five categories Apple lists: file timestamp, system boot time, disk space, active keyboards and user defaults
