@@ -4,7 +4,7 @@
 > ### 💼 Built by Hanif Mohammad — React Native & full-stack developer
 > **Top Rated Plus on Upwork · 100% Job Success.** Need a React Native / Expo app built, fixed, or shipped reliably?
 >
-> **[→ Hire me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**  ·  **[→ Portfolio](https://hanif-2000.github.io)**  ·  **[→ LightCode](https://lightcode.in)**
+> **[→ Hire me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**  ·  **[→ Portfolio](https://hanif-2000.github.io?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check)**  ·  **[→ LightCode](https://lightcode.in?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check)**
 >
 > **🛠 Fix it for me:** got the App Store privacy manifest email? I'll fix your `PrivacyInfo.xcprivacy` at a fixed price (from $99), usually within 48 hours. **[Message me on Upwork](https://www.upwork.com/freelancers/~01b46f78c173c3ba9b)**.
 >
@@ -18,7 +18,7 @@ Find which React Native packages use Apple's **required reason APIs** — and ch
 npx rn-privacy-manifest-check
 ```
 
-**No terminal handy?** Drop your project folder into the **[browser version at lightcode.in/tools/privacy-manifest-check](https://lightcode.in/tools/privacy-manifest-check)** — the same scan, run on your computer with nothing uploaded. It can also read Apple's ITMS-91053 email and write the fixed `PrivacyInfo.xcprivacy` for you.
+**No terminal handy?** Drop your project folder into the **[browser version at lightcode.in/tools/privacy-manifest-check](https://lightcode.in/tools/privacy-manifest-check?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check)** — the same scan, run on your computer with nothing uploaded. It can also read Apple's ITMS-91053 email and write the fixed `PrivacyInfo.xcprivacy` for you.
 
 - Scans the native iOS code CocoaPods actually links (from `ios/Podfile.lock`), plus `ios/Pods` and **your app's own code in `ios/`** (app extensions are checked against their own manifest). Without a `Podfile.lock` it scans every npm package with a `.podspec` (including Expo modules, whose podspec lives in `ios/`), nested `node_modules` and the pnpm store
 - Warns when pods listed in `Podfile.lock` could not be scanned (no `ios/Pods`, a `:path` that doesn't exist); `--strict` turns that into a failure
@@ -148,12 +148,12 @@ console.log(result.ok, result.complete, result.summary, result.notScanned);
 ## More packages by Hanif Mohammad
 
 - [rn-firebase-notifications-kit](https://www.npmjs.com/package/rn-firebase-notifications-kit) — Firebase push notifications for React Native in two calls, plus a doctor command that checks your native setup.
-- [rn-16kb-check](https://www.npmjs.com/package/rn-16kb-check) — Check APK/AAB builds for Google Play's 16 KB page size requirement and name the package behind each failing library. Also [runs in the browser](https://lightcode.in/tools/16kb-check).
-- [eas-config-check](https://www.npmjs.com/package/eas-config-check) — Catch Expo / EAS config mismatches (projectId, bundle IDs, updates URL) before they break a build. Also [runs in the browser](https://lightcode.in/tools/eas-config-check).
+- [rn-16kb-check](https://www.npmjs.com/package/rn-16kb-check) — Check APK/AAB builds for Google Play's 16 KB page size requirement and name the package behind each failing library. Also [runs in the browser](https://lightcode.in/tools/16kb-check?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check).
+- [eas-config-check](https://www.npmjs.com/package/eas-config-check) — Catch Expo / EAS config mismatches (projectId, bundle IDs, updates URL) before they break a build. Also [runs in the browser](https://lightcode.in/tools/eas-config-check?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check).
 - [use-timezone-overlap](https://www.npmjs.com/package/use-timezone-overlap) — A React / React Native hook that shows your working hours in the visitor's time zone.
 - [react-native-step-loader](https://www.npmjs.com/package/react-native-step-loader) — A blocking modal for multi-step async work, with progress, slow-step warnings and retry from the failed step.
 
-All packages, with download counts: [hanif-2000.github.io/open-source](https://hanif-2000.github.io/open-source/). Built by [LightCode](https://lightcode.in).
+All packages, with download counts: [hanif-2000.github.io/open-source](https://hanif-2000.github.io/open-source/?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check). Built by [LightCode](https://lightcode.in?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check).
 
 ## Sponsors
 
@@ -167,4 +167,4 @@ This tool is free and MIT-licensed. Sponsorship pays for keeping it up to date w
 
 ## License
 
-MIT © [Hanif Mohammad](https://hanif-2000.github.io)
+MIT © [Hanif Mohammad](https://hanif-2000.github.io?utm_source=npm&utm_medium=readme&utm_campaign=rn-privacy-manifest-check)
