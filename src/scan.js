@@ -46,7 +46,12 @@ const posix = (p) => p.split(path.sep).join('/');
  * A string that is exactly a file-attribute key name ("NSFileModificationDate")
  * is kept, because that string is the API.
  */
-export function stripComments(src) {
+export function stripComments(src, opts = {}) {
+  const lang = sourceLang(opts.file);
+  // Unknown language (no file name given): the behaviour before 0.3.6, plus C++ raw strings.
+  const interpolation = lang === 'swift' || lang === null; // \( … ) is Swift only
+  const nestedComments = lang === 'swift'; // C block comments do not nest
+  const rawCpp = lang === 'cpp' || lang === null; // R"delim( … )delim"
   let out = '';
   let i = 0;
   // Stack of open string contexts. Each: {kind: '"' | '"""' | "'", hashes, depth}
@@ -70,7 +75,7 @@ export function stripComments(src) {
       if (c === '\\') {
         // Interpolation: \( in a normal string, \#( in a #"…"# raw string.
         const open = `\\${'#'.repeat(top.hashes)}(`;
-        if (top.kind !== "'" && src.startsWith(open, i)) { out += open; i += open.length; top.depth = 0; continue; }
+        if (interpolation && top.kind !== "'" && src.startsWith(open, i)) { out += open; i += open.length; top.depth = 0; continue; }
         if (top.hashes === 0) { out += ' ' + blank(n ?? ''); i += 2; continue; }
       }
       if (c === '\n' && top.kind !== '"""') { out += '\n'; i++; stack.pop(); continue; } // unterminated
@@ -90,8 +95,13 @@ export function stripComments(src) {
     }
     if (c === '/' && n === '*') {
       i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) { if (src[i] === '\n') out += '\n'; i++; }
-      i += 2;
+      let depth = 1;
+      while (i < src.length && depth) {
+        if (nestedComments && src[i] === '/' && src[i + 1] === '*') { depth++; i += 2; continue; }
+        if (src[i] === '*' && src[i + 1] === '/') { depth--; i += 2; continue; }
+        if (src[i] === '\n') out += '\n';
+        i++;
+      }
       continue;
     }
     // Swift raw strings: #"…"#, ##"…"##, #"""…"""#
@@ -100,6 +110,18 @@ export function stripComments(src) {
       if (m) {
         out += m[0]; i += m[0].length;
         stack.push({ kind: m[2], hashes: m[1].length, depth: -1, outStart: out.length, srcStart: i });
+        continue;
+      }
+    }
+    // C++ raw string: R"delim( … )delim" (also u8R, uR, UR, LR). Nothing inside is an escape or a comment.
+    if (c === '"' && rawCpp && src[i - 1] === 'R' && /(?:^|\W)(?:u8|u|U|L)?R$/.test(src.slice(Math.max(0, i - 4), i))) {
+      const m = /^"([^()\\\s"]{0,16})\(/.exec(src.slice(i, i + 19));
+      const endTok = m ? `)${m[1]}"` : null;
+      const end = m ? src.indexOf(endTok, i + m[0].length) : -1;
+      if (end !== -1) {
+        const stop = end + endTok.length;
+        out += `"${src.slice(i + 1, stop - 1).replace(/[^\n]/g, ' ')}"`;
+        i = stop;
         continue;
       }
     }
@@ -118,6 +140,15 @@ export function stripComments(src) {
     out += c; i++;
   }
   return out;
+}
+
+/** 'swift', 'cpp' (C++ / Objective-C++ / headers), 'c' (C / Objective-C), or null when the file name is not known. */
+function sourceLang(file) {
+  const ext = typeof file === 'string' ? /\.[A-Za-z]+$/.exec(file)?.[0].toLowerCase() : undefined;
+  if (ext === '.swift') return 'swift';
+  if (ext === '.cpp' || ext === '.cc' || ext === '.mm' || ext === '.h' || ext === '.hpp') return 'cpp';
+  if (ext === '.m' || ext === '.c') return 'c';
+  return null;
 }
 
 // Preprocessor conditions that are known when building for iOS. Anything else
@@ -147,10 +178,10 @@ export function evalCondition(expr) {
   const atom = (t) => {
     let m;
     if (/^\d+$/.test(t)) return Number(t) !== 0;
-    if ((m = /^defined\s*\(?\s*(\w+)\s*\)?$/.exec(t))) return MACRO_DEFINED[m[1]] ?? null;
+    if ((m = /^defined\s*\(?\s*(\w+)\s*\)?$/.exec(t))) return Object.hasOwn(MACRO_DEFINED, m[1]) ? MACRO_DEFINED[m[1]] : null;
     if ((m = /^os\s*\(\s*(\w+)\s*\)$/.exec(t))) return m[1] === 'iOS';
     if (/\(/.test(t)) return null; // canImport(…), targetEnvironment(…), arch(…)
-    return MACRO_VALUE[t] ?? null;
+    return Object.hasOwn(MACRO_VALUE, t) ? MACRO_VALUE[t] : null;
   };
   const primary = () => {
     const t = tokens[i++];
@@ -180,9 +211,10 @@ export function evalCondition(expr) {
  */
 export function blankInactiveCode(lines) {
   const stack = []; // {taken: an earlier branch is always true, dead: this branch is never compiled}
-  return lines.map((line) => {
+  return lines.map((raw) => {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw; // CRLF files
     const m = /^\s*#\s*(ifdef|ifndef|if|elif|elseif|else|endif)\b(.*)$/.exec(line);
-    if (!m) return stack.some((f) => f.dead) ? '' : line;
+    if (!m) return stack.some((f) => f.dead) ? '' : raw;
     const [, kind, rest] = m;
     const cond = () => {
       if (kind === 'ifdef') return evalCondition(`defined(${rest.trim()})`);
@@ -203,10 +235,13 @@ export function blankInactiveCode(lines) {
   });
 }
 
-/** Scan one source file. Returns [{category, symbol, line}]. */
-export function scanSource(text) {
+/**
+ * Scan one source file. Returns [{category, symbol, line}].
+ * `opts.file` (a file name or path) tells the scanner which language it is.
+ */
+export function scanSource(text, opts = {}) {
   const hits = [];
-  const lines = blankInactiveCode(stripComments(text).split('\n'));
+  const lines = blankInactiveCode(stripComments(text, opts).split('\n'));
   lines.forEach((line, idx) => {
     if (!line.trim()) return;
     // A call whose `(` starts the next line: `stat⏎  (path, &st)`.
@@ -245,6 +280,7 @@ function walk(dir, onFile, skip = pkgSkip) {
 export function readManifestFile(file) {
   let xml;
   try { xml = fs.readFileSync(file, 'utf8'); } catch (err) { return { error: err.message }; }
+  if (xml.startsWith('bplist')) return { error: `binary plist: convert it with \`plutil -convert xml1 ${path.basename(file)}\` — only XML manifests can be read` };
   try { return { declared: declaredApis(parsePlist(xml), { root: true }) }; } catch (err) { return { error: err.message }; }
 }
 
@@ -271,7 +307,7 @@ function scanDirs(dirs, { skip = pkgSkip, collectManifests = true } = {}) {
       if (!SOURCE_EXT.has(path.extname(name))) return;
       let text;
       try { text = fs.readFileSync(full, 'utf8'); } catch { return; }
-      for (const hit of scanSource(text)) {
+      for (const hit of scanSource(text, { file: name })) {
         if (!usage.has(hit.category)) usage.set(hit.category, []);
         usage.get(hit.category).push({ file: full, line: hit.line, symbol: hit.symbol });
       }
@@ -435,9 +471,80 @@ function owningPodspecs(file, root) {
   return null;
 }
 
+/** Every podspec in the folders between a file and `root` (inclusive). */
+function ancestorPodspecs(file, root) {
+  const out = [];
+  let d = path.dirname(file);
+  const stop = path.resolve(root);
+  for (;;) {
+    out.push(...listPodspecs(d));
+    if (path.resolve(d) === stop) break;
+    const up = path.dirname(d);
+    if (up === d || !up.startsWith(stop)) break;
+    d = up;
+  }
+  return out;
+}
+
+const specSourceCache = new Map();
+
+/**
+ * What a podspec's `source_files` say: {matchers, opaque}. `opaque` means it
+ * assigns source_files in a way that can't be read (a Ruby variable, a method
+ * call without string arguments, "#{…}"), so it may build files we can't see.
+ */
+function specSources(spec) {
+  if (specSourceCache.has(spec)) return specSourceCache.get(spec);
+  const patterns = podspecPatterns(spec, SOURCE_ATTRS);
+  let opaque = patterns.some((p) => p.includes('#{'));
+  if (!patterns.length && !spec.endsWith('.json')) {
+    try { opaque = /\.source_files?[ \t]*=(?![=~>])/.test(stripRubyComments(fs.readFileSync(spec, 'utf8'))); } catch { /* unreadable */ }
+  }
+  const matchers = [];
+  for (const p of patterns) {
+    const clean = p.replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!clean || p.includes('#{')) continue;
+    // `up`: the pattern itself leaves the podspec's folder ("../cpp/**"). Only such a
+    // pattern can match a file outside it; "**/*.h" never reaches a sibling folder.
+    try { matchers.push({ re: globToRegExp(clean), up: clean.startsWith('../') }); } catch { opaque = true; }
+  }
+  const info = { matchers, opaque };
+  specSourceCache.set(spec, info);
+  return info;
+}
+
+const podNameOf = (spec) => path.basename(spec).replace(/\.podspec(\.json)?$/, '');
+
+/**
+ * The podspecs that build a source file. Returns {specs, all}.
+ * When a podspec's `source_files` patterns cover the file, those podspecs are
+ * the answer, and `all` is true: every one of them has to bundle the manifest
+ * (a file built into two pods is in two binaries). A nearer podspec whose
+ * patterns can't be read is kept in the list too, so an unknown is never read
+ * as "covered". When no pattern covers the file, it falls back to the nearest
+ * folder that has a podspec (`all` false: any of them will do, as before).
+ */
+function buildingPodspecs(file, unit) {
+  const nearest = owningPodspecs(file, unit.root) ?? findPodspecs(unit.root, 2);
+  let candidates = [...new Set([...ancestorPodspecs(file, unit.root), ...findPodspecs(unit.root, 2)])];
+  // With a Podfile.lock we know which of the package's pods are installed.
+  if (unit.pods?.length) {
+    const installed = candidates.filter((s) => unit.pods.includes(podNameOf(s)));
+    if (installed.length) candidates = installed;
+  }
+  const covering = candidates.filter((s) => {
+    const rel = posix(path.relative(path.dirname(s), file));
+    const outside = rel.startsWith('../');
+    return specSources(s).matchers.some((m) => (!outside || m.up) && m.re.test(rel));
+  });
+  if (!covering.length) return { specs: nearest, all: false };
+  const unknown = nearest.filter((s) => !covering.includes(s) && specSources(s).opaque);
+  return { specs: [...covering, ...unknown], all: true };
+}
+
 /** Find .podspec files at most `depth` folders below dir. */
 function findPodspecs(dir, depth = 2) {
-  const found = listPodspecs(dir);
+  const found = [...listPodspecs(dir)]; // a copy: the cached list must stay this folder's own
   if (depth === 0) return found;
   let ents = [];
   try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return found; }
@@ -517,6 +624,19 @@ function packageRoot(dir) {
   const n = parts[i + 1].startsWith('@') ? 2 : 1;
   if (parts.length < i + 1 + n) return null;
   return parts.slice(0, i + 1 + n).join(path.sep);
+}
+
+/**
+ * A pod reached through a symlinked package (node_modules/my-mod -> ../packages/my-mod):
+ * the resolved pod folder is no longer inside node_modules, but the path as
+ * written in Podfile.lock is. Returns the real folder of that package when it
+ * has a package.json and contains the pod folder, else null.
+ */
+function linkedPackageRoot(writtenDir, realDir) {
+  const linked = packageRoot(writtenDir);
+  const real = linked && realpath(linked);
+  if (!real || !fs.existsSync(path.join(real, 'package.json'))) return null;
+  return realDir === real || realDir.startsWith(real + path.sep) ? real : null;
 }
 
 /**
@@ -606,7 +726,7 @@ function unitsFromPodfileLock(projectDir, lockFile) {
     const dir = realpath(path.resolve(iosDir, ext.path));
     if (!dir) { unresolved.push({ pod: ext.pod, path: ext.path }); continue; }
     resolved.add(ext.pod);
-    const root = packageRoot(dir) ?? dir;
+    const root = packageRoot(dir) ?? linkedPackageRoot(path.resolve(iosDir, ext.path), dir) ?? dir;
     if (!groups.has(root)) groups.set(root, { root, dirs: new Set(), pods: [], podDirs: [] });
     const g = groups.get(root);
     g.dirs.add(dir);
@@ -622,7 +742,7 @@ function unitsFromPodfileLock(projectDir, lockFile) {
     const isPkg = fs.existsSync(path.join(g.root, 'package.json'));
     // Sources the podspec pulls in from outside its folder (inside the package, or the project for a local pod).
     const extra = g.podDirs.flatMap(({ pod, dir }) => outsideSources(dir, pod, isPkg ? g.root : project));
-    units.push({ name: isPkg ? pkgLabel(g.root) : `${g.pods[0]} (local pod)`, kind: isPkg ? 'npm' : 'pod', root: g.root, dirs: top, scan: [...top, ...extra] });
+    units.push({ name: isPkg ? pkgLabel(g.root) : `${g.pods[0]} (local pod)`, kind: isPkg ? 'npm' : 'pod', root: g.root, dirs: top, scan: [...top, ...extra], pods: g.pods });
   }
   return { units, resolved, unresolved };
 }
@@ -669,6 +789,45 @@ export function xcodeTargets(iosDir) {
   return { apps, extensions, tests };
 }
 
+/** PBXGroup objects of a project.pbxproj: {parentOf: Map(childId -> groupId), info: Map(groupId -> {path, sourceTree})}. */
+function pbxGroups(text) {
+  const parentOf = new Map();
+  const info = new Map();
+  for (const m of text.matchAll(/(\w+)\s*(?:\/\*.*?\*\/\s*)?=\s*\{\s*isa = PBX(?:Group|VariantGroup);([\s\S]*?)\}\s*;/g)) {
+    const [, id, body] = m;
+    info.set(id, { path: /\bpath = "?([^";]+)"?;/.exec(body)?.[1], sourceTree: /\bsourceTree = "?([^";]+)"?;/.exec(body)?.[1] });
+    const children = /\bchildren = \(([\s\S]*?)\);/.exec(body)?.[1] ?? '';
+    for (const c of children.replace(/\/\*.*?\*\//g, '').matchAll(/\w+/g)) parentOf.set(c[0], id);
+  }
+  return { parentOf, info };
+}
+
+/**
+ * The path of a file reference relative to the folder that holds the
+ * .xcodeproj (ios/), following its groups. null when it can't be worked out.
+ */
+function pbxFilePath(id, refPath, sourceTree, { parentOf, info }) {
+  const parts = [refPath];
+  let tree = sourceTree;
+  let cur = id;
+  for (let guard = 0; guard < 64; guard++) {
+    if (tree === 'SOURCE_ROOT') break;
+    if (tree !== '<group>') return null;
+    const parent = parentOf.get(cur);
+    if (parent === undefined) {
+      // Only the project's main group has no parent; a file reference must be in some group.
+      if (cur === id) return null;
+      break;
+    }
+    const g = info.get(parent);
+    if (g.path) parts.unshift(g.path);
+    tree = g.sourceTree;
+    cur = parent;
+  }
+  const full = path.posix.normalize(parts.join('/'));
+  return full.startsWith('../') || full.startsWith('/') ? null : full;
+}
+
 /**
  * Is this manifest (path relative to ios/, with /) a member of a target in
  * project.pbxproj? true / false, or null when it can't be told: no project,
@@ -681,10 +840,17 @@ export function manifestInXcodeTarget(iosDir, rel) {
     if (/PBXFileSystemSynchronizedRootGroup/.test(text)) return null;
     if (!/isa = PBXResourcesBuildPhase;/.test(text)) continue;
     verdict = verdict ?? false;
+    const groups = pbxGroups(text);
     for (const m of text.matchAll(/\/\* PrivacyInfo\.xcprivacy in [^*]+\*\/ = \{isa = PBXBuildFile; fileRef = (\w+)/g)) {
-      const ref = new RegExp(`\\b${m[1]}\\b[^=\\n]*= \\{isa = PBXFileReference;[^}]*?\\bpath = "?([^";]+)"?;`).exec(text);
-      // A path the project stores relative to its group can be any suffix of the real one.
-      if (!ref || `/${rel}`.endsWith(`/${ref[1].replace(/^\.\//, '')}`)) verdict = true;
+      const ref = new RegExp(`\\b${m[1]}\\b[^=\\n]*= \\{isa = PBXFileReference;([^}]*)\\}`).exec(text);
+      const refPath = ref && /\bpath = "?([^";]+)"?;/.exec(ref[1])?.[1];
+      if (!refPath) { verdict = true; continue; }
+      // Where the reference really points, worked out through its groups.
+      const full = pbxFilePath(m[1], refPath, /\bsourceTree = "?([^";]+)"?;/.exec(ref[1])?.[1], groups);
+      if (full !== null) { if (full === rel) verdict = true; continue; }
+      // Not resolvable (an unusual sourceTree, a group we can't find): a path
+      // stored relative to its group can be any suffix of the real one.
+      if (`/${rel}`.endsWith(`/${refPath.replace(/^\.\//, '')}`)) verdict = true;
     }
   }
   return verdict;
@@ -766,6 +932,7 @@ export function findAppManifest(projectDir, override) {
   if (override) {
     // A file that isn't there is a usage error; one that can't be parsed is a finding.
     try { fs.accessSync(override, fs.constants.R_OK); } catch (err) { throw new Error(`Could not read privacy manifest ${override}: ${err.message}`); }
+    if (fs.statSync(override).isDirectory()) throw new Error(`Could not read privacy manifest ${override}: it is a folder — pass the PrivacyInfo.xcprivacy file itself`);
     const { declared, error } = readManifestFile(override);
     return { source: override, declared: declared ?? new Map(), error, notes: [] };
   }
@@ -923,12 +1090,13 @@ export function coverageFor(unit, category, hits, projectDir) {
     if (unit.trustManifests) {
       ok = declaring.some(goodManifest);
     } else {
-      const specs = owningPodspecs(h.file, unit.root) ?? findPodspecs(unit.root, 2);
+      const { specs, all } = buildingPodspecs(h.file, unit);
       for (const m of declaring) {
-        const referenced = specs.some((s) => podspecReferences(s, m.file));
+        const lacking = specs.filter((s) => !podspecReferences(s, m.file));
+        const referenced = all ? lacking.length === 0 : lacking.length < specs.length;
         if (!referenced) {
           if (!unbundled.has(m.file)) unbundled.set(m.file, new Set());
-          for (const s of specs) unbundled.get(m.file).add(path.basename(s));
+          for (const s of lacking) unbundled.get(m.file).add(path.basename(s));
           continue;
         }
         if (goodManifest(m)) { ok = true; break; }

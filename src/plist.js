@@ -13,6 +13,7 @@ const escapeXml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(
 
 /** Parse an XML plist string into plain JS values. Throws on malformed input. */
 export function parsePlist(xml) {
+  if (typeof xml === 'string' && xml.startsWith('bplist')) throw new Error('binary plist: convert it with `plutil -convert xml1 <file>` — only XML property lists can be read');
   const cleaned = xml
     .replace(/^\uFEFF/, '')
     .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, (_, s) => escapeXml(s))
@@ -75,7 +76,8 @@ export function parsePlist(xml) {
         return obj;
       }
       default:
-        throw new Error(`Unsupported plist token: ${tok}`);
+        // Keep the message printable: the file may not be text at all.
+        throw new Error(`Unsupported plist token: ${String(tok).slice(0, 60).replace(/[^\x20-\x7e]+/g, ' ').trim()}`);
     }
   }
 

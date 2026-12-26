@@ -29,6 +29,7 @@ function usedByLine(c, verbose) {
       for (const p of shown) out.push(yellow(`          ! ${p}`));
       if (shown.length < probs.length) out.push(dim(`          ! …and ${probs.length - shown.length} more (--verbose)`));
     }
+    if (u.note) out.push(yellow(`          ! note: ${u.note}`));
     if (verbose) for (const l of u.locations.slice(0, 20)) out.push(dim(`                 ${l.file}:${l.line}  ${l.symbol}`));
   }
   return out;

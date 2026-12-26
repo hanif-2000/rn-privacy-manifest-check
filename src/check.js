@@ -4,6 +4,8 @@ import path from 'node:path';
 import { CATEGORIES, CATEGORY_KEYS } from './apis.js';
 import { scanProject, coverageFor, relPath } from './scan.js';
 
+const slash = (p) => p.split(path.sep).join('/');
+
 /**
  * Statuses:
  *   ok                   used, declared in the app manifest with valid reasons
@@ -37,14 +39,22 @@ export function checkPrivacyManifest(projectDir, opts = {}) {
     const usedBy = users.map((u) => {
       const hits = u.usage.get(key);
       const { covered, problems } = coverageFor(u, key, hits, root);
-      return {
+      const entry = {
         package: u.name,
         kind: u.kind,
         coveredByOwnManifest: covered,
         manifestProblems: problems,
         symbols: [...new Set(hits.map((h) => h.symbol))],
-        locations: hits.map((h) => ({ file: relPath(root, h.file), line: h.line, symbol: h.symbol })),
+        locations: hits.map((h) => ({ file: slash(relPath(root, h.file)), line: h.line, symbol: h.symbol })),
       };
+      // The app manifest's declaration decides the result, but an extension is a
+      // separate bundle: say so when its own manifest does not cover the use.
+      if (declared && u.kind === 'extension' && !covered) {
+        entry.note = u.manifests.length
+          ? 'this extension\'s own PrivacyInfo.xcprivacy does not cover this category (not declared, invalid reason codes, or it could not be parsed) — the result above relies on the app manifest; an extension is a separate bundle, so declare it there too'
+          : 'this extension has no PrivacyInfo.xcprivacy of its own — the result above relies on the app manifest; an extension is a separate bundle, so consider adding a manifest to its target';
+      }
+      return entry;
     });
 
     const validCodes = Object.keys(CATEGORIES[key].reasons);
