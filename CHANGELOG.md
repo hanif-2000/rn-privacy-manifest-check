@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.4.1
+
+### Fixed
+
+- **A second check in the same process could use podspec data from the first one.** What the scanner read from podspecs was kept by file path for the life of the process. Calling `checkPrivacyManifest()` again after a podspec or `Podfile.lock` changed (a watch script, a test, the browser version of this tool) gave the old answer for packages. Each scan now reads the files again. The command-line tool runs one scan per process and was not affected.
+
 ## 0.4.0
 
 ### Added
