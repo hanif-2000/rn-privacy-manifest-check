@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.4.0
+
+### Added
+
+- **`--write`** adds the missing categories to your app's `PrivacyInfo.xcprivacy`, with the same entries `--snippet` prints. It only adds: every other key, comment, the indentation and the line endings stay exactly as they were, and a second run changes nothing. Each category is written with the suggested reason code, so **review the reason codes** — the tool reminds you every time. It never creates a manifest, and writes nothing when the file is a binary plist, can't be parsed or has a layout it can't edit safely.
+- **`--markdown`** prints the report as GitHub-flavoured Markdown: a one-line result and a table of categories with status, declared reasons and the packages that use them. With `--snippet` the XML goes in a fenced block. It can't be combined with `--json` (exit `2`).
+- **GitHub Action.** `uses: hanif-2000/rn-privacy-manifest-check@main` runs the check and adds the Markdown report to the job summary. Inputs: `path`, `manifest`, `strict`, `summary`, `args`. See the README.
+- From code: `markdownReport(result)`, `writeMissingCategories(result)` and `addEntriesToManifest(xml, entries)`, with types.
+- `package.json` can be imported (`rn-privacy-manifest-check/package.json`).
+
+### Changed
+
+- CI also runs on Node 24.
+
 ## 0.3.6
 
 ### Fixed

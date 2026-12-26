@@ -29,7 +29,7 @@ npx rn-privacy-manifest-check
 - Checks your manifest: missing categories, **reason codes that aren't valid for the category**, unknown category names, manifests that can't be parsed, and a manifest that sits in `ios/` but isn't in any target of the Xcode project
 - Recognises packages that ship their own privacy manifest, and only counts it when the package's podspec actually bundles it (`resources` / `resource_bundles`) with valid reason codes
 - Supports bare React Native (finds the main app target's `PrivacyInfo.xcprivacy`, skipping app extensions) and Expo (`ios.privacyManifests` in `app.json`)
-- `--snippet` prints the XML to paste in; zero dependencies; CI-friendly exit codes and `--json`
+- `--snippet` prints the XML to paste in, `--write` adds it to your manifest for you; zero dependencies; CI-friendly exit codes, `--json`, `--markdown` and a [GitHub Action](#github-action)
 
 ## Why
 
@@ -80,6 +80,8 @@ npx rn-privacy-manifest-check path/to/app     # another project
 npx rn-privacy-manifest-check --verbose       # file:line for every API use
 npx rn-privacy-manifest-check --snippet       # XML for the missing categories
 npx rn-privacy-manifest-check --strict        # also fail when the scan is incomplete
+npx rn-privacy-manifest-check --write         # add the missing categories to your manifest
+npx rn-privacy-manifest-check --markdown      # the report as Markdown
 ```
 
 | Option | Description |
@@ -90,6 +92,8 @@ npx rn-privacy-manifest-check --strict        # also fail when the scan is incom
 | `--verbose` | Show file and line for each API use |
 | `--snippet` | Print the XML for missing categories, ready to paste. With `--json` it is added to the JSON as `snippet` |
 | `--json` | Machine-readable output |
+| `--markdown` | The report as GitHub-flavoured Markdown: a one-line result and a table of categories. With `--snippet`, the XML goes in a fenced block. Can't be combined with `--json` |
+| `--write` | Add the missing categories to your `PrivacyInfo.xcprivacy` — see [`--write`](#--write) |
 | `-v`, `--version` / `-h`, `--help` | Version / help |
 
 ### Exit codes
@@ -98,7 +102,18 @@ npx rn-privacy-manifest-check --strict        # also fail when the scan is incom
 | --- | --- |
 | `0` | Every category in use is declared (or covered by manifests the packages bundle) |
 | `1` | A category is missing, relies on a package manifest that isn't bundled or has invalid codes, the manifest has invalid reason codes, the manifest can't be parsed (including one passed with `--manifest`), or the manifest is not in any target of the Xcode project. With `--strict`: also when the scan is incomplete |
-| `2` | Usage error: unknown option, `--manifest` without a file or pointing at a folder, or a folder / manifest file that doesn't exist |
+| `2` | Usage error: unknown option, `--json` together with `--markdown`, `--manifest` without a file or pointing at a folder, or a folder / manifest file that doesn't exist |
+
+### `--write`
+
+`--write` adds the categories reported as `MISSING` or `PKG MFST` to the `NSPrivacyAccessedAPITypes` array of your app's `PrivacyInfo.xcprivacy` — the same entries `--snippet` prints.
+
+- **Review the reason codes.** Each category is written with one reason code: the most common one for it (the code `--snippet` shows). That is a starting point, not a statement about your app. Apple requires the reason to match how your app really uses the API, so open the file and change any code that doesn't fit. The tool prints this reminder every time it writes.
+- It only adds entries. Nothing is removed, reordered or reformatted: every other key, your comments, the indentation and the line endings stay exactly as they were. Categories already declared — including ones with invalid reason codes — are not touched.
+- It never creates a manifest. With no `PrivacyInfo.xcprivacy`, add one in Xcode first (File › New › File › App Privacy) so it is in the app target, then run `--write` again. With Expo's `ios.privacyManifests` in `app.json`, edit `app.json` yourself.
+- It writes nothing when the manifest is a binary plist, can't be parsed, or has a layout it can't edit safely — it says why instead.
+- Running it twice changes nothing the second time. The file is replaced in one step (temporary file, then rename).
+- The report and the exit code describe the project after the file was written. With `--json`, a `write` object says which file and which entries.
 
 ### In CI
 
@@ -109,6 +124,41 @@ npx rn-privacy-manifest-check --strict        # also fail when the scan is incom
 
 `--strict` makes the step fail if `pod install` didn't run or a pod couldn't be scanned, instead of passing on a partial scan.
 
+### GitHub Action
+
+```yaml
+name: Privacy manifest
+on: pull_request
+
+jobs:
+  privacy-manifest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - uses: hanif-2000/rn-privacy-manifest-check@main
+        with:
+          path: .
+          # strict: true     # only after `pod install` — see below
+          # args: --no-pods
+```
+
+The step fails with the CLI's exit code, and the report is added to the job summary as Markdown.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `path` | `.` | The project folder (the one with `node_modules` and `ios/`) |
+| `manifest` | | Use this `PrivacyInfo.xcprivacy` instead of auto-detecting |
+| `strict` | `false` | `true`: also fail when the scan is incomplete |
+| `summary` | `true` | `true`: add the Markdown report to the job summary |
+| `args` | | Extra options, separated by spaces (`--no-pods --verbose`). `--write` is refused: the action never edits files |
+
+- **No macOS runner needed for the check itself.** The tool only reads files (it needs Node 18 or newer, nothing else), so it runs on `ubuntu-latest`. What it reads is another matter: third-party pods live in `ios/Pods`, which exists only after `pod install`, and that does need macOS. On a Linux runner with `ios/Podfile.lock` but no `ios/Pods`, the packages in `node_modules` and your own `ios/` code are scanned, and the pods that could not be scanned are listed in a warning. For the full scan, use `runs-on: macos-latest`, run `pod install` before this step and set `strict: true`.
+- **`@main`:** this repository has no version tags yet, so `@main` is the ref that exists. For a build that can't change under you, pin a commit SHA instead.
+
 ### From code
 
 ```js
@@ -117,6 +167,8 @@ import { checkPrivacyManifest } from 'rn-privacy-manifest-check';
 const result = checkPrivacyManifest('.', { pods: true, strict: false });
 console.log(result.ok, result.complete, result.summary, result.notScanned);
 ```
+
+`markdownReport(result)` returns the Markdown report as a string, and `writeMissingCategories(result)` does what `--write` does (it returns `{ file, added, error? }` and never throws).
 
 ## Statuses
 

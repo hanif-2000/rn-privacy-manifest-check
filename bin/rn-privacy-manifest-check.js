@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkPrivacyManifest } from '../src/check.js';
-import { printReport, snippet } from '../src/report.js';
+import { printReport, snippet, markdownReport, writeLines } from '../src/report.js';
+import { writeMissingCategories } from '../src/write.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { version } = JSON.parse(fs.readFileSync(path.join(here, '..', 'package.json'), 'utf8'));
@@ -25,6 +26,12 @@ Options
   --snippet          Print XML for the missing categories, ready to paste
                      (with --json: added to the JSON as "snippet")
   --json             Print machine-readable JSON
+  --markdown         Print the report as GitHub-flavoured Markdown (for a pull
+                     request comment or a job summary). Not with --json
+  --write            Add the missing categories to your PrivacyInfo.xcprivacy,
+                     with the same reason codes --snippet prints. Nothing else
+                     in the file changes. REVIEW THE REASON CODES afterwards.
+                     Never creates the file; an unreadable one is left alone
   -v, --version      Print the version
   -h, --help         Show this help
 
@@ -33,13 +40,14 @@ Exit codes
   1  a category is missing or relies on an unbundled/invalid package manifest,
      the manifest has invalid reason codes, can't be parsed, or is not in any
      target of the Xcode project; with --strict, also an incomplete scan
-  2  usage error (unknown option, --manifest without a file or pointing at a
-     folder, folder or file not found)
+  2  usage error (unknown option, --json with --markdown, --manifest without a
+     file or pointing at a folder, folder or file not found)
+  With --write the exit code describes the project after the file was written.
 
 Run it after \`pod install\` so ios/Pods is included.`;
 
 function parse(argv) {
-  const o = { dir: undefined, manifest: undefined, pods: true, strict: false, verbose: false, json: false, snippet: false };
+  const o = { dir: undefined, manifest: undefined, pods: true, strict: false, verbose: false, json: false, markdown: false, write: false, snippet: false };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '-h' || a === '--help') o.help = true;
@@ -47,6 +55,8 @@ function parse(argv) {
     else if (a === '--json') o.json = true;
     else if (a === '--verbose') o.verbose = true;
     else if (a === '--snippet') o.snippet = true;
+    else if (a === '--markdown') o.markdown = true;
+    else if (a === '--write') o.write = true;
     else if (a === '--no-pods') o.pods = false;
     else if (a === '--strict') o.strict = true;
     else if (a === '--manifest' || a.startsWith('--manifest=')) {
@@ -58,6 +68,7 @@ function parse(argv) {
     else if (!o.dir) o.dir = a;
     else throw new Error(`Unexpected argument: ${a}`);
   }
+  if (o.json && o.markdown) throw new Error('--json and --markdown cannot be used together: pick one output format');
   return o;
 }
 
@@ -77,11 +88,20 @@ function main() {
   if (!fs.existsSync(path.join(dir, 'node_modules')) && !fs.existsSync(path.join(dir, 'ios'))) {
     throw new Error(`${path.resolve(dir)} doesn't look like a React Native project (no node_modules or ios folder)`);
   }
-  const result = checkPrivacyManifest(dir, { manifest: o.manifest, pods: o.pods, strict: o.strict });
-  if (o.json) console.log(JSON.stringify(o.snippet ? { ...result, snippet: snippet(result) } : result, null, 2));
+  const check = () => checkPrivacyManifest(dir, { manifest: o.manifest, pods: o.pods, strict: o.strict });
+  let result = check();
+  let write;
+  if (o.write) {
+    write = writeMissingCategories(result);
+    // The report and the exit code describe the project as it is now.
+    if (write.added.length) result = check();
+  }
+  if (o.json) console.log(JSON.stringify({ ...result, ...(o.snippet ? { snippet: snippet(result) } : {}), ...(write ? { write } : {}) }, null, 2));
+  else if (o.markdown) console.log(markdownReport(result, { verbose: o.verbose, snippet: o.snippet, write }));
   else {
     printReport(result, { verbose: o.verbose });
     if (o.snippet) { const s = snippet(result); if (s) console.log(`\n${s}`); }
+    if (write) console.log(`\n${writeLines(write).join('\n')}`);
   }
   return result.ok ? 0 : 1;
 }
