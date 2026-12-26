@@ -12,7 +12,9 @@ const IMPLICIT = '(?<=[\\[(,:]\\s*)';
 // A C function call. Not a member (`obj.stat(`, `obj->stat(`), not part of a
 // longer name (`xfstat(`), not `stat()` with no arguments (the Swift struct
 // initialiser) and not a declaration with a return type in front
-// (`void stat(jsi::Runtime &rt, …)` in generated TurboModule specs).
+// (`void stat(jsi::Runtime &rt, …)` in generated TurboModule specs), including
+// a pointer return (`char *stat(…)`) and a qualified definition
+// (`int FileSystem::stat(…)`). `rc = ::stat(…)` and `return fs::stat(…)` are calls.
 //
 // "A return type in front" means an identifier followed by whitespace. Words
 // that can stand in front of a call are not types: statement keywords
@@ -24,7 +26,7 @@ const MACRO = '[A-Z][A-Z0-9]*_[A-Z0-9_]*';
 const TYPE = `(?!(?:${KEYWORDS})\\b)(?!${MACRO}\\s)[A-Za-z_](?:[\\w<>]|::)*[*&]?`;
 // `Darwin.stat(…)` / `Foundation.stat(…)` is the C function called through its module.
 const MODULES = 'Darwin|Foundation|Glibc|Musl';
-const fn = (name) => new RegExp(`(?<!\\w|(?<!\\b(?:${MODULES}))\\.|->|(?:^|[^\\w:])${TYPE}\\s+)${name}\\s*\\((?!\\s*\\))`);
+const fn = (name) => new RegExp(`(?<!\\w|(?<!\\b(?:${MODULES}))\\.|->|(?:^|[^\\w:])${TYPE}\\s+\\**(?:\\w*::)*)${name}\\s*\\((?!\\s*\\))`);
 
 export const CATEGORIES = {
   NSPrivacyAccessedAPICategoryFileTimestamp: {

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.3.6
+
+### Fixed
+
+- **`--json` output was cut off at 64 KB when piped** (`--json | jq`, CI capture) on macOS. The CLI now lets Node finish writing before it exits. Exit codes are unchanged.
+- **A package manifest was reported as "not bundled" when another podspec sat nearer to the source file than the one that builds it.** This hit `react-native` itself: `React-Core.podspec` (in the package root) bundles `React/Resources/PrivacyInfo.xcprivacy`, but files in `React/Base` were matched to the podspecs inside `React/`. The podspec is now picked by its `source_files` patterns; the nearest-folder rule is only the fallback. If several podspecs build the same file, each of them has to bundle the manifest.
+- **Files with Windows (CRLF) line endings ignored `#if` / `#ifdef`**, so code inside `#if 0`, `#if TARGET_OS_OSX` or `#ifdef __ANDROID__` was reported as used.
+- **"Is the manifest in the app?"** passed when only another target's `PrivacyInfo.xcprivacy` (for example an extension's) was in a build phase. The file reference is now followed through its Xcode groups and compared with the app manifest's real path.
+- Swift nested block comments (`/* /* */ still a comment */`) are handled; code after the inner `*/` is no longer scanned.
+- `\(` inside a C / Objective-C string is no longer treated as Swift string interpolation (it could hide an API use later on the same line).
+- C++ raw strings (`R"delim( … )delim"`) are blanked like other strings, including multi-line ones.
+- `#ifndef toString`, `#if !constructor` and similar names no longer make the scanner skip the code inside.
+- `stat()` and the other C functions: a definition with a pointer return type (`char *stat(…)`) or a qualified name (`int FileSystem::stat(…) {`) is no longer reported as a call. `::stat(path, &st)` and `fs::stat(…)` calls still are.
+- `--manifest <folder>` is a usage error (exit `2`) instead of "could not parse" (exit `1`).
+- A binary plist manifest gets a clear message (`binary plist: convert it with plutil -convert xml1 …`) instead of raw bytes in the terminal. It still fails the check.
+- A workspace package linked into `node_modules` whose podspec is in `ios/` is reported under its npm name, not as "(local pod)".
+- File paths in `locations` use `/` on Windows too, as the types say.
+
+### Added
+
+- **Note for app extensions.** When the app manifest declares a category and an extension that uses it has no manifest of its own (or one that doesn't cover it), the report says so, and the JSON entry gets a `note`. The result and exit code are unchanged.
+- `--json --snippet` adds the XML as `snippet` in the JSON (before, `--snippet` was silently ignored with `--json`).
+- `scanSource(text, { file })` and `stripComments(src, { file })` take an optional file name, so a snippet is read as the right language.
+- `CHANGELOG.md` is now included in the published package.
+
+### Docs
+
+- README: what happens with app extensions, which podspec counts as "the one that builds the code", and the limits of C function and Swift `case` matching now match what the tool does.
+
 ## 0.3.5
 
 ### Docs

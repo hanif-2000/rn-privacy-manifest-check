@@ -64,6 +64,12 @@ export interface UsedBy {
   /** Distinct symbols found. */
   symbols: string[];
   locations: UsageLocation[];
+  /**
+   * Only for an app extension, when the app manifest declares the category but the
+   * extension's own manifest does not cover it (or it has none). Informational: it
+   * does not change `status` or `ok`.
+   */
+  note?: string;
 }
 
 export interface CategoryResult {
@@ -132,6 +138,11 @@ export interface CheckResult {
   /** No failing category, the manifest parsed and is in a target; with `strict`, also `complete`. */
   ok: boolean;
   categories: CategoryResult[];
+  /**
+   * Only in the CLI's `--json --snippet` output: the XML for the missing categories
+   * ("" when nothing is missing). `checkPrivacyManifest` itself never sets it.
+   */
+  snippet?: string;
 }
 
 /**
@@ -165,11 +176,21 @@ export interface SourceHit {
   line: number;
 }
 
+export interface SourceOptions {
+  /**
+   * The file's name or path (only the extension is used), so the text is read as the
+   * right language: nested block comments and `\( … )` interpolation in `.swift`,
+   * C++ raw strings in `.cpp` / `.cc` / `.mm` / `.h` / `.hpp`. Without it, the text is
+   * read the lenient way: interpolation and raw strings on, nested comments off.
+   */
+  file?: string;
+}
+
 /** Scan the text of one native source file for required reason API usage. */
-export function scanSource(text: string): SourceHit[];
+export function scanSource(text: string, opts?: SourceOptions): SourceHit[];
 
 /**
  * Remove comments and blank out string and character literals, keeping line
  * numbers. A string that is exactly a file-attribute key name is kept.
  */
-export function stripComments(src: string): string;
+export function stripComments(src: string, opts?: SourceOptions): string;

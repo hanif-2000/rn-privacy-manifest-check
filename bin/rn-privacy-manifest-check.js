@@ -23,6 +23,7 @@ Options
                      was scanned, or pods in Podfile.lock could not be scanned
   --verbose          Show file and line for every API use
   --snippet          Print XML for the missing categories, ready to paste
+                     (with --json: added to the JSON as "snippet")
   --json             Print machine-readable JSON
   -v, --version      Print the version
   -h, --help         Show this help
@@ -32,7 +33,8 @@ Exit codes
   1  a category is missing or relies on an unbundled/invalid package manifest,
      the manifest has invalid reason codes, can't be parsed, or is not in any
      target of the Xcode project; with --strict, also an incomplete scan
-  2  usage error (unknown option, --manifest without a file, folder or file not found)
+  2  usage error (unknown option, --manifest without a file or pointing at a
+     folder, folder or file not found)
 
 Run it after \`pod install\` so ios/Pods is included.`;
 
@@ -59,28 +61,34 @@ function parse(argv) {
   return o;
 }
 
-let o;
-try { o = parse(process.argv.slice(2)); } catch (err) {
-  console.error(`${err.message}\n\nRun rn-privacy-manifest-check --help for usage.`);
-  process.exit(2);
-}
-if (o.version) { console.log(version); process.exit(0); }
-if (o.help) { console.log(HELP); process.exit(0); }
+// The exit code is set, never forced with process.exit(): exiting right after
+// a write cuts off output that is still queued (a pipe holds 64 KB on macOS).
+function main() {
+  let o;
+  try { o = parse(process.argv.slice(2)); } catch (err) {
+    console.error(`${err.message}\n\nRun rn-privacy-manifest-check --help for usage.`);
+    return 2;
+  }
+  if (o.version) { console.log(version); return 0; }
+  if (o.help) { console.log(HELP); return 0; }
 
-try {
   const dir = o.dir ?? process.cwd();
   if (!fs.existsSync(dir)) throw new Error(`Directory not found: ${dir}`);
   if (!fs.existsSync(path.join(dir, 'node_modules')) && !fs.existsSync(path.join(dir, 'ios'))) {
     throw new Error(`${path.resolve(dir)} doesn't look like a React Native project (no node_modules or ios folder)`);
   }
   const result = checkPrivacyManifest(dir, { manifest: o.manifest, pods: o.pods, strict: o.strict });
-  if (o.json) console.log(JSON.stringify(result, null, 2));
+  if (o.json) console.log(JSON.stringify(o.snippet ? { ...result, snippet: snippet(result) } : result, null, 2));
   else {
     printReport(result, { verbose: o.verbose });
     if (o.snippet) { const s = snippet(result); if (s) console.log(`\n${s}`); }
   }
-  process.exit(result.ok ? 0 : 1);
+  return result.ok ? 0 : 1;
+}
+
+try {
+  process.exitCode = main();
 } catch (err) {
   console.error(`rn-privacy-manifest-check: ${err.message}`);
-  process.exit(2);
+  process.exitCode = 2;
 }
