@@ -988,6 +988,12 @@ export function findAppManifest(projectDir, override) {
  * @param {{manifest?: string, pods?: boolean}} [opts]
  */
 export function scanProject(projectDir, opts = {}) {
+  // The podspec caches hold what was read from disk, keyed by path. They are good for one scan only:
+  // a second scan in the same process (the API called again after a file changed, a watch script,
+  // the browser version of this tool) must read the files again.
+  podspecCache.clear();
+  podspecListCache.clear();
+  specSourceCache.clear();
   const units = [];
   const notScanned = []; // [{pod, reason, path?}]
   const iosDir = path.join(projectDir, 'ios');
