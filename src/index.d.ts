@@ -143,7 +143,52 @@ export interface CheckResult {
    * ("" when nothing is missing). `checkPrivacyManifest` itself never sets it.
    */
   snippet?: string;
+  /** Only in the CLI's `--json --write` output: what `--write` did. */
+  write?: WriteResult;
 }
+
+export interface ManifestEntry {
+  category: CategoryKey;
+  /** The reason codes written: the suggested code for the category, as `--snippet` prints it. */
+  reasons: string[];
+}
+
+export interface WriteResult {
+  /** The file that was (or would have been) edited; null when there is no manifest file. */
+  file: string | null;
+  /** The entries added. Empty when nothing was missing or nothing was written. */
+  added: ManifestEntry[];
+  /** Why nothing was written, when something was missing. */
+  error?: string;
+}
+
+/**
+ * Add the categories a result reports as `missing` / `package-manifest` to the app's
+ * PrivacyInfo.xcprivacy (`result.manifest`), each with the suggested reason code. Text is only
+ * inserted: every other byte of the file stays as it was. Never creates a file, and writes
+ * nothing when the manifest is binary, can't be parsed or has a layout it can't edit safely.
+ * Never throws. The reason codes are a starting point: they must be reviewed by the developer.
+ */
+export function writeMissingCategories(result: CheckResult): WriteResult;
+
+/**
+ * The text of an XML privacy manifest with the entries added to NSPrivacyAccessedAPITypes
+ * (keeping indentation and line endings). Throws when it can't be done safely, or when a
+ * category is already declared.
+ */
+export function addEntriesToManifest(xml: string, entries: Array<{ category: string; reasons: string[] }>): string;
+
+export interface MarkdownOptions {
+  /** List file and line for each API use (first 20 per package). */
+  verbose?: boolean;
+  /** Add the XML for the missing categories in a fenced block. */
+  snippet?: boolean;
+  /** What `writeMissingCategories` returned, to mention it in the report. */
+  write?: WriteResult;
+}
+
+/** The report as GitHub-flavoured Markdown: heading, one-line result, a table of categories, details. */
+export function markdownReport(result: CheckResult, opts?: MarkdownOptions): string;
 
 /**
  * Compare a React Native project's required reason API usage with what its

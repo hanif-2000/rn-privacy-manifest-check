@@ -1,0 +1,65 @@
+name: 'React Native privacy manifest check'
+description: "Find which React Native packages use Apple's required reason APIs and check that PrivacyInfo.xcprivacy declares them."
+author: 'Hanif Mohammad'
+branding:
+  icon: 'shield'
+  color: 'green'
+
+inputs:
+  path:
+    description: 'The React Native project folder (the one with node_modules and ios/).'
+    required: false
+    default: '.'
+  manifest:
+    description: 'Use this PrivacyInfo.xcprivacy instead of auto-detecting.'
+    required: false
+    default: ''
+  strict:
+    description: 'true: also fail when the scan is incomplete (no native package scanned, or pods in Podfile.lock that could not be scanned).'
+    required: false
+    default: 'false'
+  summary:
+    description: 'true: add the report (Markdown) to the job summary.'
+    required: false
+    default: 'true'
+  args:
+    description: 'Extra command-line options, separated by spaces, e.g. "--no-pods --verbose". --write is refused: the action never edits files.'
+    required: false
+    default: ''
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Check the privacy manifest
+      shell: bash
+      env:
+        RNPMC_PATH: ${{ inputs.path }}
+        RNPMC_MANIFEST: ${{ inputs.manifest }}
+        RNPMC_STRICT: ${{ inputs.strict }}
+        RNPMC_SUMMARY: ${{ inputs.summary }}
+        RNPMC_ARGS: ${{ inputs.args }}
+      run: |
+        cli="$GITHUB_ACTION_PATH/bin/rn-privacy-manifest-check.js"
+        opts=("${RNPMC_PATH:-.}")
+        if [ -n "$RNPMC_MANIFEST" ]; then opts+=(--manifest "$RNPMC_MANIFEST"); fi
+        if [ "$RNPMC_STRICT" = "true" ]; then opts+=(--strict); fi
+        if [ -n "$RNPMC_ARGS" ]; then
+          read -r -a extra <<< "$RNPMC_ARGS"
+          for a in "${extra[@]}"; do
+            if [ "$a" = "--write" ]; then
+              echo "rn-privacy-manifest-check: --write is not allowed in the action (it never edits files)" >&2
+              exit 2
+            fi
+          done
+          opts+=("${extra[@]}")
+        fi
+        code=0
+        node "$cli" "${opts[@]}" || code=$?
+        if [ "$RNPMC_SUMMARY" = "true" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          summary=()
+          for a in "${opts[@]}"; do
+            if [ "$a" != "--json" ] && [ "$a" != "--markdown" ]; then summary+=("$a"); fi
+          done
+          node "$cli" "${summary[@]}" --markdown >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+        fi
+        exit "$code"
